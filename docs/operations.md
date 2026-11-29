@@ -235,6 +235,20 @@ A Pi configuration transfer does not restore authentication by itself. Add a cre
 
 Never paste credential contents into logs or bug reports.
 
+### Neovim reports Treesitter or plugin errors
+
+Check the editor version in the workspace:
+
+```sh
+ssh dino-workspace nvim --version
+```
+
+Shared plugin configuration can require an older editor API than the current unstable Nix package provides. In particular, the frozen [`nvim-treesitter` master branch](https://github.com/nvim-treesitter/nvim-treesitter/tree/master) supports Neovim 0.10 and 0.11, not 0.12.
+
+Pin a compatible editor package in your recipe and lockfile. Reload the recipe, then reopen Neovim. Existing editor processes retain their original version.
+
+Validate with the full Neovim configuration loaded. Open a Markdown file with fenced code and exercise rendering and the outline. A successful `nvim --version` or a test with `-u NONE` does not verify plugins.
+
 ### Bootstrap or preflight refuses existing resources
 
 Dino refuses foreign resources, unexpected devices, and configuration drift. This includes a resource whose name matches Dino's names but lacks its ownership marker.
