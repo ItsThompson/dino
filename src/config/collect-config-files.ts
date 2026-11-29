@@ -1,7 +1,8 @@
 import { constants } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
-import { basename, join, posix, relative, resolve } from 'node:path';
+import { dirname, join, posix, relative, resolve } from 'node:path';
 import { expandHome } from '../files/expand-home.js';
+import { collectSensitiveSources } from './collect-sensitive-sources.js';
 import { hasPathOverlap, relativeDestination } from './destination-schema.js';
 import { isExcludedFile } from './file-exclusions.js';
 import type { Config, ConfigFile } from './schemas.js';
@@ -12,6 +13,7 @@ const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 
 export async function collectConfigFiles(config: Config, directory: string, homeDirectory: string): Promise<ConfigFile[]> {
   const [configDirectory, canonicalHome] = await Promise.all([realpath(directory), realpath(homeDirectory)]);
+  const sensitiveSources = await collectSensitiveSources(config, configDirectory, canonicalHome);
   const files: ConfigFile[] = [];
   let totalBytes = 0;
   const references = [
@@ -22,14 +24,18 @@ export async function collectConfigFiles(config: Config, directory: string, home
     let source = expandHome(reference.source, canonicalHome, configDirectory);
     const homePath = resolve(homeDirectory);
     if (source === homePath || source.startsWith(`${homePath}/`)) source = resolve(canonicalHome, relative(homePath, source));
-    if ([canonicalHome, join(canonicalHome, '.config'), join(canonicalHome, '.pi')].includes(source)) {
-      throw new Error('Reference individual configuration directories, not the entire home, ~/.config, or ~/.pi');
+    if (source === dirname(source) || canonicalHome.startsWith(`${source}/`)
+      || [canonicalHome, join(canonicalHome, '.config'), join(canonicalHome, '.pi')].includes(source)) {
+      throw new Error('Reference individual configuration directories, not the filesystem root, home ancestors, entire home, ~/.config, or ~/.pi');
     }
-    if (isExcludedFile(basename(source), [])) throw new Error('Secret or runtime sources require an explicit credential reference');
+    if (sensitiveSources.has(source) || isExcludedFile(relative(canonicalHome, source), [])) {
+      throw new Error('Secret or runtime sources require an explicit credential reference');
+    }
     if (await realpath(source) !== source) throw new Error('Configuration symlinks are not allowed in source paths');
     const visit = async (localPath: string, relativePath: string): Promise<void> => {
       // Exclude before lstat so the local-only Pi fleet symlink is never followed.
-      if (relativePath && isExcludedFile(relativePath, reference.exclude)) return;
+      if (relativePath && (sensitiveSources.has(localPath) || isExcludedFile(relativePath, reference.exclude)
+        || isExcludedFile(relative(canonicalHome, localPath), []))) return;
       const destination = relativePath ? posix.join(reference.destination, relativePath) : reference.destination;
       const parsed = relativeDestination.safeParse(destination);
       if (!parsed.success) throw new Error(`Invalid configuration destination: ${destination}`);

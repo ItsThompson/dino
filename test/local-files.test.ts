@@ -66,11 +66,92 @@ describe('local configuration references', () => {
     await expect(collectConfigFiles(config, directory, home)).rejects.toThrow('Reference individual configuration directories');
   });
 
+  it('rejects the filesystem root before inspecting its contents', async () => {
+    const { home, directory, config } = await fixture();
+    config.files = [{ source: '/', destination: '.config/example', exclude: [] }];
+    await expect(collectConfigFiles(config, directory, home)).rejects.toThrow('Reference individual configuration directories');
+  });
+
+  it('rejects a source that contains the home directory', async () => {
+    const { home, directory, config } = await fixture();
+    const nestedHome = join(home, 'nested-home');
+    await mkdir(nestedHome);
+    config.pi.source = '../.pi/agent';
+    config.files = [{ source: '..', destination: '.config/example', exclude: [] }];
+    await expect(collectConfigFiles(config, directory, nestedHome)).rejects.toThrow('Reference individual configuration directories');
+  });
+
   it('rejects a secret file disguised by a nonsecret destination', async () => {
     const { home, directory, config } = await fixture();
     await writeFile(join(directory, '.env'), 'secret');
     config.files = [{ source: '.env', destination: '.config/example/token', exclude: [] }];
     await expect(collectConfigFiles(config, directory, home)).rejects.toThrow('explicit credential reference');
+  });
+
+  it.each([
+    '.ssh/id_ed25519', '.aws/credentials', '.config/gh/hosts.yml',
+    '.pi/agent/sessions/session.jsonl', '.pi/agent/cache/state.json',
+    '.pi/reflections/record.md', '.pi/workflow-state/run.json',
+  ])('rejects an explicit source beneath protected ancestor %s', async source => {
+    const { home, directory, config } = await fixture();
+    const path = join(home, source);
+    await mkdir(join(path, '..'), { recursive: true });
+    await writeFile(path, 'test-only-private-data');
+    config.files = [{ source: `~/${source}`, destination: '.config/example/innocent-name', exclude: [] }];
+    await expect(collectConfigFiles(config, directory, home)).rejects.toThrow('explicit credential reference');
+  });
+
+  it('copies GitHub CLI settings without its token store', async () => {
+    const { home, directory, config } = await fixture();
+    const source = join(home, '.config/gh');
+    await mkdir(source, { recursive: true });
+    await writeFile(join(source, 'config.yml'), 'git_protocol: https\n');
+    await writeFile(join(source, 'hosts.yml'), 'github.com:\n  oauth_token: test-only-private-data\n');
+    config.files = [{ source: '~/.config/gh', destination: '.config/gh', exclude: [] }];
+    const files = await collectConfigFiles(config, directory, home);
+    expect(files).toEqual([
+      { destination: '.config/gh/config.yml', content: Buffer.from('git_protocol: https\n').toString('base64'), mode: 0o644 },
+    ]);
+    expect(files.some(file => Buffer.from(file.content, 'base64').includes('test-only-private-data'))).toBe(false);
+  });
+
+  it.each(['ssh', 'credential-file', 'credential-environment'])('omits an arbitrarily named %s source from a mapped directory', async role => {
+    const { home, directory, config } = await fixture();
+    await mkdir(join(home, 'keys'));
+    await writeFile(join(home, 'keys/workspace-identity'), 'test-only-private-data');
+    await writeFile(join(home, 'keys/settings.json'), '{}');
+    const path = '~/keys/workspace-identity';
+    if (role === 'ssh') config.ssh.identityFile = path;
+    if (role === 'credential-file') config.credentials.files = [{ source: { type: 'file', path }, destination: '.pi/agent/auth.json' }];
+    if (role === 'credential-environment') config.credentials.environment.ACCESS_TOKEN = { type: 'file', path };
+    config.files = [{ source: '~/keys', destination: '.config/example', exclude: [] }];
+    const files = await collectConfigFiles(config, directory, home);
+    expect(files.map(file => file.destination)).toEqual(['.config/example/settings.json']);
+    expect(files.some(file => Buffer.from(file.content, 'base64').includes('test-only-private-data'))).toBe(false);
+    config.files[0]!.source = path;
+    await expect(collectConfigFiles(config, directory, home)).rejects.toThrow('explicit credential reference');
+  });
+
+  it('recognizes a declared credential source through its symlink alias', async () => {
+    const { home, directory, config } = await fixture();
+    await mkdir(join(home, 'app-config'));
+    await writeFile(join(home, 'app-config/token'), 'test-only-private-data');
+    await writeFile(join(home, 'app-config/settings.json'), '{}');
+    await symlink('app-config/token', join(home, 'credential-alias'));
+    config.credentials.files = [{ source: { type: 'file', path: '~/credential-alias' }, destination: '.pi/agent/auth.json' }];
+    config.files = [{ source: '~/app-config', destination: '.config/example', exclude: [] }];
+    expect((await collectConfigFiles(config, directory, home)).map(file => file.destination)).toEqual(['.config/example/settings.json']);
+  });
+
+  it('uses the declared Pi excludes instead of hardcoding a local extension name', async () => {
+    const { home, directory, config } = await fixture();
+    const extension = join(home, '.pi/agent/extensions/pi-fleet');
+    await mkdir(extension, { recursive: true });
+    await writeFile(join(extension, 'index.ts'), 'export default function() {}');
+    config.pi.exclude = [];
+    expect((await collectConfigFiles(config, directory, home)).map(file => file.destination)).toEqual([
+      '.pi/agent/extensions/pi-fleet/index.ts',
+    ]);
   });
 
   it('excludes Pi runtime state, credentials, caches and the local fleet symlink before inspection', async () => {

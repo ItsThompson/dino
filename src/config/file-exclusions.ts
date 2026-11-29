@@ -8,7 +8,8 @@ const excludedNames = new Set([
 
 export function isExcludedFile(relativePath: string, patterns: string[]): boolean {
   const parts = relativePath.split('/');
+  if (parts.slice(-2).join('/') === 'gh/hosts.yml') return true;
+  if (parts.some((part, index) => part === '.pi' && ['reflections', 'workflow-state'].includes(parts[index + 1] ?? ''))) return true;
   if (parts.some(part => excludedNames.has(part) || part === '.env' || (part.startsWith('.env.') && part !== '.env.example') || /\.(pem|key|p12|pfx)$/.test(part))) return true;
-  if (relativePath === 'extensions/pi-fleet' || relativePath.startsWith('extensions/pi-fleet/')) return true;
   return patterns.some(pattern => relativePath === pattern || relativePath.startsWith(`${pattern}/`) || matchesGlob(relativePath, pattern));
 }
