@@ -130,5 +130,5 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
             shutil.rmtree(directory)
     return {
         **result, "restartRequired": True,
-        "message": "Applied. Reopen shells and Pi sessions to load changes. Restart Rex manually for its new environment or binary; running sessions remain unchanged.",
+        "message": "Applied. Open new shells for environment changes. Run Pi /reload yourself for configuration changes. Reinstall or restart Rex manually if needed; existing sessions stay running.",
     }

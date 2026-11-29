@@ -109,6 +109,7 @@ class ApplyTests(unittest.TestCase):
         (sessions / "active.json").write_text("live")
         result = self.apply(payload)
         self.assertTrue(result["restartRequired"])
+        self.assertEqual(result["message"], "Applied. Open new shells for environment changes. Run Pi /reload yourself for configuration changes. Reinstall or restart Rex manually if needed; existing sessions stay running.")
         self.assertEqual((sessions / "active.json").read_text(), "live")
         self.assertEqual((self.home / ".gitconfig").read_bytes(), b"[core]\n\tpager = delta\n")
         self.assertIn("gh auth git-credential", (self.system / "etc/gitconfig.dino").read_text())
