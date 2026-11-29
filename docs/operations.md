@@ -108,7 +108,7 @@ Dino reads and validates local inputs before deployment. The workspace must alre
 
 Dino records checksums for ordinary managed files after deployment. Reload compares each server file against its recorded checksum before replacing or deleting it. Server-side edits cause a conflict instead of an overwrite.
 
-On the first reload of an older workspace, Dino also protects existing files that differ from your local source. It cannot reconstruct a deployment baseline that was never recorded. Files outside the selected inputs remain unknown and are not deleted by inference. Review unwanted files from an old checkout separately.
+On the first reload of an older workspace, Dino also protects existing files that differ from your local source. Permission changes count as conflicts even when contents match. For example, a legacy `0664` file conflicts with the normalized `0644` source mode. It cannot reconstruct a deployment baseline that was never recorded. Files outside the selected inputs remain unknown and are not deleted by inference. Review unwanted files from an old checkout separately.
 
 **Review reported conflicts before forcing replacement.** Force backs up conflicting ordinary configuration before applying local contents:
 
@@ -118,7 +118,7 @@ dino reload --force
 
 If a previously managed file disappears from the selected local inputs, reload removes its deployed copy. It leaves unrelated files and session directories untouched. The same conflict protection applies to deletions. Pi dependency directories are staged and replaced separately from ordinary files.
 
-Credential files follow a separate rule: local sources are authoritative. Reload replaces their deployed contents without ordinary backups or conflict prompts. Removing a declared credential removes its previously managed destination. Credential values stay out of command arguments and ordinary diagnostics.
+Credential files follow a separate rule: local sources are authoritative. Reload replaces their deployed contents without ordinary backups or conflict prompts. Running clients can refresh those files afterward; the next reload again applies the local sources. Removing a declared credential removes its previously managed destination. Credential values stay out of command arguments and ordinary diagnostics.
 
 ### Running programs
 
@@ -131,6 +131,30 @@ Neovim installs missing plugins, language servers, and parsers according to its 
 The toolbox uses a dedicated Nix profile and preserves unrelated profile entries. An older workspace can still expose removed legacy tools through its original default profile. Reload does not delete that legacy entry automatically. A foreign executable in `~/.local/bin` also blocks a conflicting toolbox shim instead of being overwritten, even with `--force`.
 
 A failed reload is an error, not a successful deployment. Review its reported state before retrying. File updates and package activation span multiple operations; do not assume that every external dependency or running process rolls back together. If rollback fails, Dino retains a private recovery directory and reports its path. Inspect that directory before removing it.
+
+### Verify the applied configuration
+
+Run the health check after reload:
+
+```sh
+dino doctor
+```
+
+Open a new SSH connection to check the login shell, Git identity, and tool paths:
+
+```sh
+ssh dino-workspace 'getent passwd "$USER" | cut -d: -f7; git var GIT_AUTHOR_IDENT; command -v nvim zsh delta'
+```
+
+The shell path is `/usr/local/bin/dino-zsh`. Git uses the identity from your mapped `.gitconfig`. Toolbox commands resolve through the dedicated profile. These checks do not restart existing Rex or Pi sessions.
+
+Run reload again without changing local sources to check repeatability:
+
+```sh
+dino reload
+```
+
+An unchanged deployment reports `changedFiles: 0` and `backup: null`. First-launch Neovim downloads still occur when you start Neovim; health checks do not install its plugins or Mason tools.
 
 ## Update packages
 
