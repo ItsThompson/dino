@@ -62,7 +62,7 @@ Dino uploads snapshots of these references during rebuild or reload. They are no
 
 Keep shared configuration portable. Guard Mac-only commands and install required Linux tools through the toolbox. Dino supplies the workspace's Zsh startup environment; map your `.zshrc`, not Dino-owned startup files.
 
-Neovim plugins, language servers, and parsers remain managed by your Neovim configuration. Their installation occurs on startup, not during reload.
+Neovim plugins, language servers, and parsers remain managed by your Neovim configuration. Their installation occurs on startup, not during reload. Mac binaries and caches are not copied. Tool availability depends on support for the guest's Linux architecture.
 
 ## Resource limits
 

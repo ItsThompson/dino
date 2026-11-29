@@ -108,7 +108,7 @@ Dino reads and validates local inputs before deployment. The workspace must alre
 
 Dino records checksums for ordinary managed files after deployment. Reload compares each server file against its recorded checksum before replacing or deleting it. Server-side edits cause a conflict instead of an overwrite.
 
-On the first reload of an older workspace, Dino also protects existing files that differ from your local source. It cannot reconstruct a deployment baseline that was never recorded.
+On the first reload of an older workspace, Dino also protects existing files that differ from your local source. It cannot reconstruct a deployment baseline that was never recorded. Files outside the selected inputs remain unknown and are not deleted by inference. Review unwanted files from an old checkout separately.
 
 **Review reported conflicts before forcing replacement.** Force backs up conflicting ordinary configuration before applying local contents:
 
@@ -124,9 +124,11 @@ Credential files follow a separate rule: local sources are authoritative. Reload
 
 Reload preserves sessions and never invokes Pi's `/reload`. Use Pi's `/reload` yourself when you want an existing session to load changed configuration.
 
-Existing programs retain their process environment and loaded code. Start a new shell or process when it needs updated environment credentials or executables. Reload does not restart Rex automatically; service changes can require a deliberate later restart.
+Existing programs retain their process environment and loaded code. Open a new shell before starting programs that need updated environment credentials. Restart programs when they need new executable versions. Reload does not restart Rex automatically; service changes can require a deliberate later reinstall or restart.
 
 Neovim installs missing plugins, language servers, and parsers according to its startup configuration. Reload does not wait for those downloads.
+
+The toolbox uses a dedicated Nix profile and preserves unrelated profile entries. An older workspace can still expose removed legacy tools through its original default profile. Reload does not delete that legacy entry automatically. A foreign executable in `~/.local/bin` also blocks a conflicting toolbox shim instead of being overwritten, even with `--force`.
 
 A failed reload is an error, not a successful deployment. Review its reported state before retrying. File updates and package activation span multiple operations; do not assume that every external dependency or running process rolls back together.
 

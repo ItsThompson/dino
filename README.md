@@ -26,7 +26,7 @@ Dino separates three responsibilities:
 On your local machine:
 
 - Node.js 22.12 or newer and npm.
-- Git and the system OpenSSH client.
+- The system OpenSSH client.
 - [GitHub CLI](https://cli.github.com/), authenticated if your credential mappings use its token source.
 - Local Pi configuration and any files referenced by your recipe.
 - [Rex](https://www.superlogical.com/rex/docs/installation), including the `rex` command on your `PATH`.
@@ -96,11 +96,11 @@ dino init \
   --pi-source "$HOME/.pi/agent"
 ```
 
-This creates a separate local Git repository. It does not create or push a GitHub repository.
+This creates a configuration directory with local source references. It does not initialize Git, create a GitHub repository, or push files.
 
 Review `~/.dino/dino.json` and `~/.dino/workspace/flake.nix`. The initializer configures GitHub authentication through your existing `gh` login. Add references for other credentials, such as [Pi authentication](docs/configuration.md#pi-authentication), before rebuilding.
 
-Commit the initial recipe in the configuration repository if you want a baseline for later Git diffs. A commit is not required to rebuild.
+Manage the recipe in Git if you want a baseline for later diffs. Neither reload nor rebuild requires a commit.
 
 ### 3. Prepare the VPS
 
