@@ -1,0 +1,125 @@
+import os
+import tempfile
+from pathlib import Path
+
+from guest_dependencies import PiDependencies
+from guest_fs import SafeTree
+from guest_manifest import MANIFEST, load_manifest
+from guest_runtime import as_user, command, environment_files, managed_environment_keys
+from guest_shims import ToolShims
+from guest_toolbox import Toolbox
+from guest_transaction import ApplyTransaction
+from guest_scripts import PROFILE
+from validation import RESERVED_ENV, validate
+
+SHELL = "/usr/local/bin/dino-zsh"
+
+
+def configure_shell(account, *, root=Path("/")):
+    target = str(Path(account.pw_dir) / ".local/state/dino/toolbox/bin/zsh")
+    tree = SafeTree(root / "usr/local/bin", os.getuid(), os.getgid())
+    with tree.parent("dino-zsh") as (fd, name):
+        try:
+            if os.readlink(name, dir_fd=fd) != target:
+                raise ValueError("Foreign Dino shell executable")
+        except FileNotFoundError:
+            temporary = ".dino-zsh-" + str(os.getpid())
+            try:
+                os.symlink(target, temporary, dir_fd=fd)
+                os.replace(temporary, name, src_dir_fd=fd, dst_dir_fd=fd)
+            finally:
+                try:
+                    os.unlink(temporary, dir_fd=fd)
+                except FileNotFoundError:
+                    pass
+    etc = SafeTree(root / "etc", os.getuid(), os.getgid())
+    shells = etc.read("shells")
+    content = shells[0] if shells else b""
+    if SHELL.encode() not in content.splitlines():
+        etc.write("shells", content.rstrip(b"\n") + b"\n" + SHELL.encode() + b"\n", 0o644)
+    command(["usermod", "--shell", SHELL, account.pw_name])
+
+
+def configure_git(*, root=Path("/")):
+    tree = SafeTree(root / "etc", os.getuid(), os.getgid())
+    helper = b"[credential \"https://github.com\"]\n\thelper = !gh auth git-credential\n"
+    tree.write("gitconfig.dino", helper, 0o644)
+    previous = tree.read("gitconfig")
+    content = previous[0] if previous else b""
+    include = b"\n[include]\n\tpath = /etc/gitconfig.dino\n"
+    if b"/etc/gitconfig.dino" not in content.splitlines() and b"path = /etc/gitconfig.dino" not in content:
+        tree.write("gitconfig", content + include, 0o644)
+
+
+def apply(account, request, *, workspace="/opt/dino/workspace", toolbox_factory=Toolbox, system_root=Path("/")):
+    validate(request)
+    tree = SafeTree(account.pw_dir, account.pw_uid, account.pw_gid)
+    with tree.lock(".config/dino/apply.lock"):
+        return _apply(account, request, workspace, toolbox_factory, system_root)
+
+
+def _apply(account, request, workspace, toolbox_factory, system_root):
+    home = Path(account.pw_dir)
+    tree = SafeTree(home, account.pw_uid, account.pw_gid)
+    previous = load_manifest(tree)
+    if tree.read(MANIFEST) is None:
+        legacy = tree.read(".config/dino/environment")
+        if legacy is not None:
+            try:
+                previous["environmentKeys"] = sorted(managed_environment_keys(legacy[0].decode()))
+            except ValueError:
+                raise ValueError("Invalid legacy Dino environment file") from None
+    environment = request["credentials"].get("environment", {})
+    removed = set(previous.get("environmentKeys", [])) - set(environment)
+    if any(key in RESERVED_ENV or key.startswith(("LD_", "DYLD_", "PYTHON", "GIT_", "NIX_", "BASH_FUNC_")) for key in removed):
+        raise ValueError("Invalid managed environment key")
+    exports, systemd = environment_files(environment)
+    exports = "".join("unset " + key + "\n" for key in sorted(removed)) + exports
+    path = str(home / ".local/state/dino/toolbox/bin") + ":" + str(home / ".local/bin") + ":" + str(home / ".nix-profile/bin") + ":/usr/local/bin:/usr/bin:/bin"
+    dropin = "[Service]\nEnvironmentFile=%h/.config/dino/systemd-environment\nEnvironment=\"PATH=" + path + "\"\n"
+    generated = {
+        ".zshenv": (b'. "$HOME/.config/dino/profile"\n', 0o644),
+        ".config/dino/profile": (PROFILE.encode(), 0o644),
+        ".config/systemd/user/rex.service.d/dino.conf": (dropin.encode(), 0o644),
+    }
+    transaction = ApplyTransaction(home, workspace, account.pw_uid, account.pw_gid, request, generated=generated, secret_generated={
+        ".config/dino/environment": exports.encode(), ".config/dino/systemd-environment": systemd.encode(),
+    })
+    transaction.previous["environmentKeys"] = previous.get("environmentKeys", [])
+    transaction.precheck()
+    with tree.parent(".config/dino/staging", create=True):
+        pass
+    with tempfile.TemporaryDirectory(prefix="staging-", dir=home / ".config/dino") as directory:
+        os.chown(directory, account.pw_uid, account.pw_gid)
+        toolbox = toolbox_factory(account, directory, request["nixFiles"])
+        dependencies = PiDependencies(account, directory, request["configFiles"])
+        store = toolbox.prepare()
+        shims = ToolShims(account, store, previous.get("toolboxBins", []))
+        transaction.toolbox_bins = shims.names
+        dependencies.prepare(store)
+        applied = False
+        try:
+            result = transaction.commit()
+            applied = True
+            toolbox.switch()
+            shims.switch()
+            dependencies.switch()
+            configure_git(root=system_root)
+            if request["operation"] == "rebuild":
+                as_user(account, "set -eu; rex terminfo setup; rex server install")
+            as_user(account, "systemctl --user daemon-reload")
+            configure_shell(account, root=system_root)
+        except Exception:
+            failures = []
+            for rollback in [dependencies.rollback, shims.rollback, toolbox.rollback] + ([transaction.rollback] if applied else []):
+                try:
+                    rollback()
+                except Exception:
+                    failures.append(True)
+            if failures:
+                raise RuntimeError("Apply failed and rollback incomplete; inspect workspace state") from None
+            raise
+    return {
+        **result, "restartRequired": True,
+        "message": "Applied. Reopen shells and Pi sessions to load changes. Restart Rex manually for its new environment or binary; running sessions remain unchanged.",
+    }

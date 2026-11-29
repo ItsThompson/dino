@@ -56,8 +56,8 @@ class FakeRunner:
                 return Result(0, '{"lock":"eyJ2ZXJzaW9uIjo3fQ=="}')
             if "ssh_host_ed25519_key.pub" in script:
                 return Result(0, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeHostKey")
-            if "rev-parse" in script:
-                return Result(0, "a" * 40 + "\n")
+            if "sys.exit(guest.main())" in script:
+                return Result(0, '{"changedFiles":0,"backup":null,"restartRequired":true,"message":"Applied; reopen shells and sessions"}')
             return Result(0, "[]")
         if "delete" in args:
             self.resources["/1.0/instances"] = []

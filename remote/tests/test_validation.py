@@ -7,10 +7,10 @@ from validation import validate
 
 
 class ValidationTests(unittest.TestCase):
-    def test_accepts_recursive_nix_modules_safe_user_and_branch(self):
+    def test_accepts_recursive_nix_modules_safe_user_and_local_pi(self):
         payload = rebuild_request()
         payload["config"]["user"] = "builder"
-        payload["config"]["pi"]["branch"] = "feature/config"
+        payload["config"]["pi"]["source"] = "~/local/config"
         payload["nixFiles"].append({"path": "modules/rex.nix", "content": "e30="})
         self.assertIs(validate(payload), payload)
 
@@ -31,13 +31,12 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(DinoError, "base64"):
             validate(payload)
 
-    def test_rejects_root_and_unsafe_git_branches(self):
-        for branch in ["-c", "../main", "a..b", "a/.b", "a.lock", "a//b", "a b"]:
-            payload = rebuild_request()
-            payload["config"]["pi"]["branch"] = branch
-            with self.subTest(branch=branch), self.assertRaises(DinoError):
-                validate(payload)
-        payload["config"]["pi"]["branch"] = "main"
+    def test_rejects_legacy_pi_repository_and_root_user(self):
+        payload = rebuild_request()
+        payload["config"]["pi"] = {"repository": "https://github.com/example/pi.git", "branch": "main"}
+        with self.assertRaisesRegex(DinoError, "local source"):
+            validate(payload)
+        payload = rebuild_request()
         payload["config"]["user"] = "root"
         with self.assertRaisesRegex(DinoError, "Reserved workspace user"):
             validate(payload)

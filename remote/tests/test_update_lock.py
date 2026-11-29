@@ -92,6 +92,7 @@ class UpdateLockTests(unittest.TestCase):
         payload = rebuild_request()
         payload["operation"] = "update"
         del payload["authorizedKey"]
+        del payload["credentials"]
         return payload
 
     def test_update_returns_lock_without_deploying_or_deleting(self):

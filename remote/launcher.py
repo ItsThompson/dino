@@ -8,6 +8,9 @@ from pathlib import Path
 MODULES = frozenset({
     "common.py", "controller.py", "guest.py", "guest_scripts.py", "health.py",
     "host.py", "inspect_workspace.py", "provision.py", "update_lock.py", "validation.py",
+    "upload_validation.py", "reload_workspace.py", "guest_bundle.py", "guest_fs.py",
+    "guest_manifest.py", "guest_transaction.py", "guest_runtime.py", "guest_dependencies.py",
+    "guest_toolbox.py", "guest_shims.py", "guest_apply.py",
 })
 
 

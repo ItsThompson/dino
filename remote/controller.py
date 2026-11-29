@@ -5,6 +5,7 @@ from health import doctor, require_capacity
 from host import bootstrap, host_lock, install_host, inventory, preflight
 from inspect_workspace import inspect, repositories
 from provision import rebuild
+from reload_workspace import reload
 from update_lock import update
 from validation import validate
 
@@ -32,6 +33,8 @@ def dispatch(request, runner=None):
     with host_lock():
         if operation == "update":
             return update(incus, request)
+        if operation == "reload":
+            return reload(incus, request)
         if operation == "bootstrap":
             require_capacity(incus, config)
             install_host(runner)

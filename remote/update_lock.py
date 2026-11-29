@@ -3,7 +3,7 @@ import json
 
 from common import DinoError
 from host import preflight
-from validation import decode_content
+from upload_validation import decode_content
 
 GUEST_UPDATE = '''import base64, json, os, subprocess, sys, tempfile
 from pathlib import Path

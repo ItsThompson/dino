@@ -1,5 +1,3 @@
-import shlex
-
 NIX_INSTALL_URL = "https://releases.nixos.org/nix/nix-2.34.9/install"
 PROFILE = '''
 if [ -f "$HOME/.nix-profile/etc/profile.d/nix.sh" ]; then
@@ -8,26 +6,16 @@ fi
 if [ -f "$HOME/.config/dino/environment" ]; then
   . "$HOME/.config/dino/environment"
 fi
-export PATH="$HOME/.local/bin:$HOME/.nix-profile/bin:$PATH"
+export PATH="$HOME/.local/state/dino/toolbox/bin:$HOME/.local/bin:$HOME/.nix-profile/bin:$PATH"
 '''
 
 
-def install_script(repository, branch):
+def install_script():
     return '''set -eu
 . "$HOME/.profile"
 export NIX_INSTALLER_NO_MODIFY_PROFILE=1
 sh "$HOME/.config/dino/nix-install" --no-daemon --yes
 . "$HOME/.nix-profile/etc/profile.d/nix.sh"
-nix --extra-experimental-features 'nix-command flakes' profile install --no-update-lock-file --no-write-lock-file path:/opt/dino/workspace#default
-mkdir -p "$HOME/.local/bin"
-for binary in git gh node python3 uv pi rex; do
-  test -x "$HOME/.nix-profile/bin/$binary"
-  ln -sfn "$HOME/.nix-profile/bin/$binary" "$HOME/.local/bin/$binary"
-done
-git config --global credential.https://github.com.helper '!gh auth git-credential'
-git clone --single-branch --branch ''' + shlex.quote(branch) + " " + shlex.quote(repository) + ''' "$HOME/.pi"
-rex terminfo setup
-rex server install
 '''
 
 
@@ -49,8 +37,8 @@ sys.exit(result.returncode)
 
 
 READINESS = '''set -eu
-. "$HOME/.profile"
-for binary in git gh node python3 uv pi rex; do
+. "$HOME/.config/dino/profile"
+for binary in git gh node python3 uv pi rex zsh; do
   command -v "$binary" >/dev/null
 done
 python3 -c 'import os; os.kill(os.getpid(), 0)'
