@@ -75,15 +75,19 @@ class ReloadTests(unittest.TestCase):
             def run(self, args, **options):
                 if "exec" in args and "sys.exit(guest.main())" in args[-1] and self.fail:
                     self.calls.append((args, options.get("input_text")))
-                    return Result(0, '{"error":"Nix build failed"}')
+                    return Result(0, json.dumps({"error": self.failure_message}))
                 return super().run(args, **options)
-        runner = self.runner(FailingRunner())
-        with self.assertRaisesRegex(DinoError, "Nix build failed"):
-            controller.dispatch(self.payload(), runner)
-        self.assertEqual(runner.resources["/1.0/instances"][0]["config"]["user.dino.ready"], "true")
-        runner.fail = False
-        self.assertTrue(controller.dispatch(self.payload(), runner)["restartRequired"])
-        self.assertFalse(any("delete" in args or "init" in args for args, _ in runner.calls))
+        for message in ["Nix build failed", "Apply failed and rollback incomplete; recovery directory: /home/dev/.config/dino/staging-recovery"]:
+            with self.subTest(message=message):
+                runner = self.runner(FailingRunner())
+                runner.failure_message = message
+                with self.assertRaises(DinoError) as failed:
+                    controller.dispatch(self.payload(), runner)
+                self.assertEqual(str(failed.exception), message)
+                self.assertEqual(runner.resources["/1.0/instances"][0]["config"]["user.dino.ready"], "true")
+                runner.fail = False
+                self.assertTrue(controller.dispatch(self.payload(), runner)["restartRequired"])
+                self.assertFalse(any("delete" in args or "init" in args for args, _ in runner.calls))
 
     def test_guest_bundle_imports_all_modules_inside_an_isolated_python_process(self):
         with tempfile.TemporaryDirectory() as directory:

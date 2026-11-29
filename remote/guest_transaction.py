@@ -1,6 +1,7 @@
 import json
 import secrets
 
+from common import RollbackError
 from guest_fs import SafeTree
 from guest_manifest import MANIFEST, fingerprint, load_manifest
 from upload_validation import decode_content, overlaps
@@ -126,5 +127,5 @@ class ApplyTransaction:
         except Exception:
             failures.append("manifest")
         if failures:
-            raise RuntimeError("Reload rollback incomplete; inspect workspace state")
+            raise RollbackError("Reload rollback incomplete; inspect workspace state")
         self.changed = []

@@ -15,6 +15,10 @@ class DinoError(Exception):
     pass
 
 
+class RollbackError(RuntimeError):
+    pass
+
+
 @dataclass
 class Result:
     code: int

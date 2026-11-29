@@ -20,9 +20,16 @@ class PiDependencies:
                 self.staging.write(item["destination"], decode_content(item["content"]), item["mode"])
 
     def prepare(self, toolbox):
-        installed = install_pi_dependencies(self.account, root=self.stage / ".pi", path=Path(toolbox) / "bin")
-        self.directories = [str(directory.relative_to(self.stage) / "node_modules") for directory in installed]
+        managed = install_pi_dependencies(self.account, root=self.stage / ".pi", path=Path(toolbox) / "bin")
+        self.directories = [str(directory.relative_to(self.stage) / "node_modules") for directory in managed]
         for path in self.directories:
+            with self.staging.parent(path) as (fd, name):
+                try:
+                    os.mkdir(name, 0o755, dir_fd=fd)
+                    os.chown(name, self.account.pw_uid, self.account.pw_gid, dir_fd=fd, follow_symlinks=False)
+                except FileExistsError:
+                    if not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                        raise ValueError("Non-directory staged Pi runtime")
             try:
                 with self.tree.parent(path) as (fd, name):
                     try:

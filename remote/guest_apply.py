@@ -1,7 +1,9 @@
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
+from common import RollbackError
 from guest_dependencies import PiDependencies
 from guest_fs import SafeTree
 from guest_manifest import MANIFEST, load_manifest
@@ -89,7 +91,10 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
     transaction.precheck()
     with tree.parent(".config/dino/staging", create=True):
         pass
-    with tempfile.TemporaryDirectory(prefix="staging-", dir=home / ".config/dino") as directory:
+    directory = tempfile.mkdtemp(prefix="staging-", dir=home / ".config/dino")
+    keep_recovery = False
+    try:
+        os.chmod(directory, 0o700)
         os.chown(directory, account.pw_uid, account.pw_gid)
         toolbox = toolbox_factory(account, directory, request["nixFiles"])
         dependencies = PiDependencies(account, directory, request["configFiles"])
@@ -109,16 +114,20 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
                 as_user(account, "set -eu; rex terminfo setup; rex server install")
             as_user(account, "systemctl --user daemon-reload")
             configure_shell(account, root=system_root)
-        except Exception:
-            failures = []
+        except Exception as error:
+            incomplete = isinstance(error, RollbackError)
             for rollback in [dependencies.rollback, shims.rollback, toolbox.rollback] + ([transaction.rollback] if applied else []):
                 try:
                     rollback()
                 except Exception:
-                    failures.append(True)
-            if failures:
-                raise RuntimeError("Apply failed and rollback incomplete; inspect workspace state") from None
+                    incomplete = True
+            if incomplete:
+                keep_recovery = True
+                raise RollbackError("Apply failed and rollback incomplete; recovery directory: " + directory) from None
             raise
+    finally:
+        if not keep_recovery:
+            shutil.rmtree(directory)
     return {
         **result, "restartRequired": True,
         "message": "Applied. Reopen shells and Pi sessions to load changes. Restart Rex manually for its new environment or binary; running sessions remain unchanged.",

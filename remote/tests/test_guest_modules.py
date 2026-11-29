@@ -97,8 +97,14 @@ class GuestModuleTests(unittest.TestCase):
         stage = self.root / "stage"
         stage.mkdir()
         dependencies = PiDependencies(self.account, stage, [upload(".pi/agent/package.json", b'{"devDependencies":{"test":"1"}}')])
-        dependencies.prepare(self.root / "toolbox")
+        with patch("guest_runtime.subprocess.run") as execute:
+            dependencies.prepare(self.root / "toolbox")
+        execute.assert_not_called()
         dependencies.switch()
         self.assertTrue((stage / ".pi/agent/package.json").exists())
-        self.assertFalse((self.root / ".pi").exists())
+        modules = self.root / ".pi/agent/node_modules"
+        self.assertTrue(modules.is_dir())
+        self.assertEqual(list(modules.iterdir()), [])
+        self.assertEqual(modules.stat().st_uid, os.getuid())
         dependencies.rollback()
+        self.assertFalse(modules.exists())

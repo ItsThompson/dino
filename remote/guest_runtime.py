@@ -58,17 +58,17 @@ def install_pi_dependencies(account, *, root=None, path=None):
     directories = [root, root / "agent"]
     if extensions.is_dir():
         directories.extend(sorted(directory for directory in extensions.iterdir() if directory.is_dir() and not directory.is_symlink()))
-    installed = []
+    managed = []
     for directory in directories:
         manifest = directory / "package.json"
         if not manifest.is_file():
             continue
         package = json.loads(manifest.read_text())
+        managed.append(directory)
         if not package.get("dependencies") and not package.get("optionalDependencies"):
             continue
         operation = "ci" if (directory / "package-lock.json").is_file() else "install"
         script = "set -eu; cd " + shlex.quote(str(directory))
         script += "; npm " + operation + " --omit=dev --ignore-scripts --no-audit --no-fund"
         as_user(account, script, path=path)
-        installed.append(directory)
-    return installed
+    return managed

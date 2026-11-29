@@ -38,6 +38,7 @@ class ApplyTests(unittest.TestCase):
         self.fail_build = False
         self.fail_npm = False
         self.fail_shell = False
+        self.before_shell_failure = None
         process_patch = patch("guest_runtime.subprocess.run", side_effect=self.run_process)
         process_patch.start()
         self.addCleanup(process_patch.stop)
@@ -77,6 +78,8 @@ class ApplyTests(unittest.TestCase):
                 modules.mkdir()
                 (modules / "runtime.js").write_text("installed")
         elif args[0] == "usermod" and self.fail_shell:
+            if self.before_shell_failure is not None:
+                self.before_shell_failure()
             code = 1
         return subprocess.CompletedProcess(args, code, stdout="", stderr="suppressed-private-error")
 
@@ -144,6 +147,51 @@ class ApplyTests(unittest.TestCase):
         self.assertTrue(self.apply(payload)["restartRequired"])
         self.assertEqual((self.home / ".zshrc").read_bytes(), b"new")
 
+    def test_retained_manifest_with_empty_production_dependencies_removes_stale_modules_without_npm(self):
+        for manifest in [b'{"dependencies":{}}', b'{"optionalDependencies":{}}', b'{"devDependencies":{"test":"1"}}']:
+            with self.subTest(manifest=manifest):
+                payload = self.payload()
+                payload["configFiles"] = [upload(".pi/agent/package.json", b'{"dependencies":{"example":"1.0.0"}}')]
+                self.apply(payload)
+                modules = self.home / ".pi/agent/node_modules"
+                self.assertTrue((modules / "runtime.js").is_file())
+                payload["configFiles"] = [upload(".pi/agent/package.json", manifest)]
+                self.calls.clear()
+                self.apply(payload)
+                self.assertTrue(modules.is_dir())
+                self.assertEqual(list(modules.iterdir()), [])
+                self.assertFalse(any("npm " in args[-1] for args, _ in self.calls))
+                self.assertFalse(list((self.home / ".config/dino").glob("staging-*")))
+
+    def test_empty_dependency_replacement_restores_old_runtime_after_late_failure(self):
+        payload = self.payload()
+        original = b'{"dependencies":{"example":"1.0.0"}}'
+        payload["configFiles"] = [upload(".pi/agent/package.json", original)]
+        self.apply(payload)
+        modules = self.home / ".pi/agent/node_modules"
+        (modules / "runtime.js").write_text("original-runtime")
+        payload["configFiles"] = [upload(".pi/agent/package.json", b'{"devDependencies":{"test":"1"}}')]
+        self.fail_shell = True
+        self.before_shell_failure = lambda: self.assertEqual(list(modules.iterdir()), [])
+        self.calls.clear()
+        with self.assertRaisesRegex(RuntimeError, "Guest command failed"):
+            self.apply(payload)
+        self.assertEqual((modules / "runtime.js").read_text(), "original-runtime")
+        self.assertEqual((self.home / ".pi/agent/package.json").read_bytes(), original)
+        self.assertFalse(any("npm " in args[-1] for args, _ in self.calls))
+        self.assertFalse(list((self.home / ".config/dino").glob("staging-*")))
+
+    def test_removed_manifest_keeps_runtime_cache_without_installing_or_deleting_it(self):
+        payload = self.payload()
+        payload["configFiles"] = [upload(".pi/agent/package.json", b'{"dependencies":{"example":"1.0.0"}}')]
+        self.apply(payload)
+        payload["configFiles"] = []
+        self.calls.clear()
+        self.apply(payload)
+        self.assertFalse((self.home / ".pi/agent/package.json").exists())
+        self.assertEqual((self.home / ".pi/agent/node_modules/runtime.js").read_text(), "installed")
+        self.assertFalse(any("npm " in args[-1] for args, _ in self.calls))
+
     def test_late_failure_restores_previous_files_credentials_profile_and_runtime_dependencies(self):
         payload = self.payload()
         payload["configFiles"] = [upload(".zshrc", b"old"), upload(".pi/agent/package.json", b'{"dependencies":{"example":"1.0.0"}}')]
@@ -166,6 +214,61 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(modules.read_text(), "old-runtime")
         self.assertIn("old-token", (self.home / ".config/dino/environment").read_text())
         self.assertNotIn("new-token", (self.home / ".config/dino/environment").read_text())
+
+    def test_failed_dependency_restore_keeps_private_original_backup_and_reports_recovery_path(self):
+        payload = self.payload()
+        payload["configFiles"] = [upload(".pi/agent/package.json", b'{"dependencies":{"example":"1.0.0"}}')]
+        payload["credentials"] = {"environment": {"GH_TOKEN": "original-secret"}, "files": [upload(".pi/agent/auth.json", b"original-auth-secret")]}
+        self.apply(payload)
+        modules = self.home / ".pi/agent/node_modules"
+        (modules / "runtime.js").write_text("only-original-copy")
+        payload["credentials"] = {"environment": {"GH_TOKEN": "replacement-secret"}, "files": [upload(".pi/agent/auth.json", b"replacement-auth-secret")]}
+        rename = os.rename
+        failures = []
+        def fail_switch_and_restore(source, destination, **options):
+            if destination == "node_modules" and Path(source).name == "node_modules" and "switch" not in failures:
+                failures.append("switch")
+                raise OSError("runtime switch failed")
+            if destination == "node_modules" and Path(source).name == "node-modules-backup-0" and "restore" not in failures:
+                failures.append("restore")
+                raise OSError("runtime restore failed")
+            return rename(source, destination, **options)
+        with patch("os.rename", side_effect=fail_switch_and_restore), self.assertRaisesRegex(RuntimeError, "rollback incomplete.*recovery directory:") as failed:
+            self.apply(payload)
+        self.assertEqual(failures, ["switch", "restore"])
+        recovery = Path(str(failed.exception).split("recovery directory: ", 1)[1])
+        self.assertEqual(recovery.parent, self.home / ".config/dino")
+        self.assertTrue(recovery.is_dir())
+        self.assertEqual(recovery.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(recovery.stat().st_uid, self.account.pw_uid)
+        self.assertEqual(recovery.stat().st_gid, self.account.pw_gid)
+        self.assertEqual((recovery / "node-modules-backup-0/runtime.js").read_text(), "only-original-copy")
+        for path in recovery.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"original-secret", path.read_bytes())
+                self.assertNotIn(b"replacement-secret", path.read_bytes())
+                self.assertNotIn(b"original-auth-secret", path.read_bytes())
+                self.assertNotIn(b"replacement-auth-secret", path.read_bytes())
+        self.assertFalse((self.home / ".config/dino/backups").exists())
+        self.assertEqual((self.home / ".pi/agent/auth.json").read_bytes(), b"original-auth-secret")
+
+    def test_file_transaction_incomplete_rollback_also_retains_private_stage(self):
+        payload = self.payload()
+        payload["configFiles"] = [upload(".zshrc", b"old")]
+        self.apply(payload)
+        payload["configFiles"] = [upload(".zshrc", b"new")]
+        replace = os.replace
+        def fail_write_and_restore(source, destination, **options):
+            if destination == ".zshrc":
+                raise OSError("file write and restoration unavailable")
+            return replace(source, destination, **options)
+        with patch("os.replace", side_effect=fail_write_and_restore), self.assertRaisesRegex(RuntimeError, "rollback incomplete.*recovery directory:") as failed:
+            self.apply(payload)
+        recovery = Path(str(failed.exception).split("recovery directory: ", 1)[1])
+        self.assertTrue(recovery.is_dir())
+        self.assertEqual(recovery.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(recovery.stat().st_uid, self.account.pw_uid)
+        self.assertEqual((self.home / ".zshrc").read_bytes(), b"old")
 
     def test_removed_environment_keys_are_unset_even_in_new_shells_from_stale_rex_parent(self):
         payload = self.payload()
