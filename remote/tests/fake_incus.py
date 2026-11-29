@@ -1,0 +1,72 @@
+import json
+from urllib.parse import urlsplit
+
+from common import MARKER, OWNER, Result
+
+
+class FakeRunner:
+    def __init__(self):
+        self.calls = []
+        self.resources = {
+            "/1.0/projects": [], "/1.0/storage-pools": [],
+            "/1.0/networks": [], "/1.0/profiles": [], "/1.0/instances": [],
+        }
+        self.state = {"status": "Running", "memory": {"usage": 100}, "disk": {"root": {"usage": 200}},
+                      "network": {"eth0": {"addresses": [{"family": "inet", "scope": "global", "address": "10.1.2.3"}]}}}
+
+    def run(self, args, *, input_text=None, **kwargs):
+        self.calls.append((list(args), input_text))
+        if "query" in args:
+            method = args[args.index("--request") + 1]
+            path = urlsplit(args[-1]).path
+            if path.endswith("/state"):
+                return Result(0, json.dumps(self.state))
+            if method == "GET":
+                if path in self.resources:
+                    return Result(0, json.dumps(self.resources[path]))
+                parent, name = path.rsplit("/", 1)
+                resource = next(item for item in self.resources[parent] if item["name"] == name)
+                return Result(0, json.dumps(resource))
+            if method == "POST":
+                resource = json.loads(args[args.index("--data") + 1])
+                if path == "/1.0/storage-pools":
+                    resource["config"]["source"] = "/var/lib/incus/disks/dino.img"
+                self.resources[path].append(resource)
+            elif method == "PUT":
+                parent, name = path.rsplit("/", 1)
+                resource = next(item for item in self.resources[parent] if item["name"] == name)
+                resource.update(json.loads(args[args.index("--data") + 1]))
+            return Result(0)
+        if "image" in args and "list" in args:
+            images = []
+            for architecture, alias in [("x86_64", "amd64"), ("aarch64", "arm64")]:
+                for kind in ["container", "virtual-machine"]:
+                    images.append({
+                        "type": kind, "architecture": architecture,
+                        "fingerprint": ("b" if kind == "container" else "c") * 64,
+                        "properties": {"architecture": alias},
+                        "aliases": [{"name": "ubuntu/24.04/" + alias}],
+                    })
+            return Result(0, json.dumps(images))
+        if "image" in args and "info" in args:
+            raise AssertionError("image info does not expose JSON on Incus 6")
+        if "exec" in args:
+            script = args[-1]
+            if "dino-lock-update-" in script:
+                return Result(0, '{"lock":"eyJ2ZXJzaW9uIjo3fQ=="}')
+            if "ssh_host_ed25519_key.pub" in script:
+                return Result(0, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeHostKey")
+            if "rev-parse" in script:
+                return Result(0, "a" * 40 + "\n")
+            return Result(0, "[]")
+        if "delete" in args:
+            self.resources["/1.0/instances"] = []
+        if "init" in args:
+            name = args[args.index("init") + 2]
+            self.resources["/1.0/instances"].append({
+                "name": name, "type": "container", "config": {MARKER: OWNER}, "profiles": ["dino"], "devices": {},
+            })
+        return Result(0)
+
+    def json(self, args):
+        return json.loads(self.run(args).stdout)
