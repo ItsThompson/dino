@@ -14,13 +14,15 @@ This selects a configuration, not an additional workspace. Dino manages one work
 
 | Location in your configuration repository | Purpose |
 | --- | --- |
-| `dino.json` | Administrative SSH destination, workspace identity, resource limits, Pi repository, and credential references |
+| `dino.json` | Administrative SSH destination, workspace identity, resource limits, local configuration sources, and credential references |
 | `workspace/flake.nix` | Nix definition of the installed toolbox |
-| `workspace/flake.lock` | Locked Nix inputs used by rebuild |
+| `workspace/flake.lock` | Locked Nix inputs used by rebuild and reload |
 | `workspace/rex.nix` | Starter derivation with pinned Rex downloads and checksums |
 | `.state/` | Generated connection information and local lockfile backups; excluded from Git by the initializer |
 
 These locations have different roles. Editing the CLI's starter templates does not update an existing configuration repository.
+
+For an existing recipe, replace `pi.repository` and `pi.branch` with `pi.source`. Set it to your local Pi agent directory, normally `~/.pi/agent`. Dino rejects the removed repository fields rather than choosing between two sources.
 
 Canonical validation lives in [`src/config/schemas.ts`](../src/config/schemas.ts) and [`remote/validation.py`](../remote/validation.py). Unknown fields are rejected.
 
@@ -35,12 +37,32 @@ Edit `dino.json` to set these inputs:
 - `ssh.alias`: the generated workspace alias, initially `dino-workspace`. It must differ from `host`.
 - `ssh.publicKey`: the existing Ed25519 public key to authorize in the workspace.
 - `ssh.identityFile`: the existing local identity path used by SSH. Dino does not upload the private key.
-- `pi.repository`: an HTTPS URL on `github.com` for your Pi configuration repository.
-- `pi.branch`: the branch to clone, initially `main`.
+- `pi.source`: the local directory whose contents Dino deploys beneath the workspace's `~/.pi/agent`.
+- `pi.exclude`: additional relative paths or patterns to omit, such as `extensions/pi-fleet`.
+- `files`: explicit mappings from local files or directories to destinations beneath the workspace user's home directory.
 
-Use absolute paths or `~/` for local file references. Relative paths resolve from the CLI's working directory, not the configuration repository.
+Configuration sources accept absolute paths, `~/`, and relative paths. Relative configuration sources resolve from the configuration directory, not the CLI's working directory.
 
-The Pi repository must contain its configuration under `agent/`, because Dino clones the repository into the workspace's `~/.pi` directory. The clone remains writable.
+Pi configuration comes from current local files. Dino does not check Git status, require a commit, fetch a branch, or clone a repository. It excludes credentials, sessions, caches, dependency directories, and runtime state from ordinary configuration uploads. Supply secrets through explicit credential mappings.
+
+## Shared dotfiles
+
+Use references to your existing files instead of maintaining Dino-specific copies. For example, a recipe stored beneath `~/.config` can map a shared Neovim directory:
+
+```json
+{
+  "source": "../nvim",
+  "destination": ".config/nvim"
+}
+```
+
+Add mappings to the `files` array. Each mapping accepts a source, a home-relative destination, and optional `exclude` patterns. A directory mapping includes its selected files recursively. Missing sources, unsafe paths, symlinks, and overlapping destinations fail before deployment.
+
+Dino uploads snapshots of these references during rebuild or reload. They are not live mounts. Changes on the server do not synchronize back to your Mac.
+
+Keep shared configuration portable. Guard Mac-only commands and install required Linux tools through the toolbox. Dino supplies the workspace's Zsh startup environment; map your `.zshrc`, not Dino-owned startup files.
+
+Neovim plugins, language servers, and parsers remain managed by your Neovim configuration. Their installation occurs on startup, not during reload.
 
 ## Resource limits
 
@@ -68,7 +90,7 @@ Btrfs subvolumes can bypass the nominal root quota. The loop pool provides the o
 
 Edit the `tools` list in `workspace/flake.nix`. For example, add the Nixpkgs attribute `sqlite` to include the `sqlite3` command.
 
-Keep the required executables available: `git`, `gh`, `node`, `python3`, `uv`, `pi`, and `rex`. Provisioning checks them before reporting success.
+Keep the required executables available: `git`, `gh`, `node`, `python3`, `uv`, `pi`, `rex`, and `zsh`. Provisioning checks them before reporting success.
 
 The flake must expose a default package for the target Linux system. The starter flake already does this. See the [starter template](../templates/workspace/flake.nix) for the canonical definition rather than copying it into another format.
 
@@ -76,11 +98,11 @@ Dino transfers only `.nix` files and files named `flake.lock` beneath `workspace
 
 **Do not put credential values in Nix sources or build outputs.** Supply them through the credential mappings below.
 
-Tool changes take effect on the next rebuild. They do not modify the current workspace in place.
+Tool changes take effect on the next reload or rebuild. Reload applies the pinned toolbox in place without recreating the container. It does not automatically restart existing programs to use new executables.
 
 ## Credential sources
 
-Dino references existing local credentials instead of maintaining another local secret store. Rebuild reads the selected sources and copies the required values into the disposable workspace over SSH.
+Dino references existing local credentials instead of maintaining another local secret store. Rebuild and reload read the selected sources and copy the required values into the workspace over SSH.
 
 Both environment variables and credential files use the same source types:
 
@@ -92,15 +114,15 @@ Both environment variables and credential files use the same source types:
 
 File sources use the entire file contents. Dino does not parse dotenv files or select individual JSON fields.
 
-Missing or empty required sources fail before deletion. File destinations are relative to the workspace user's home directory. Credential files use mode `0600`.
+Missing or empty required sources fail before deployment. File destinations are relative to the workspace user's home directory. Credential files use mode `0600`.
 
-Source references are suitable for your configuration repository. Actual values, private SSH keys, and credential files should stay outside Git.
+Source references are suitable for your configuration repository. Actual values, private SSH keys, and credential files should stay outside Git. Relative local file references resolve from the canonical configuration directory, including when `~/.dino` is a symlink.
 
 ### GitHub authentication
 
-The initializer adds a `GH_TOKEN` destination backed by your `gh` login on `github.com`. It retrieves the current token at rebuild time; it does not save another token on your Mac.
+The initializer adds a `GH_TOKEN` destination backed by your `gh` login on `github.com`. It retrieves the current token at deployment time; it does not save another token on your Mac.
 
-Rebuild requires `GH_TOKEN` or `GITHUB_TOKEN` in the supplied workspace environment. Dino checks that this token can read the configured Pi repository branch before deleting anything.
+Pi configuration no longer requires GitHub access because its source is local. Your declared GitHub credential still supports Git operations inside the workspace.
 
 If you prefer an already-exported token, replace the GitHub source with an environment source. This fragment illustrates the entry inside `credentials.environment`:
 
@@ -114,7 +136,7 @@ Export `MY_EXISTING_GITHUB_TOKEN` through your existing authentication workflow 
 
 ### Pi authentication
 
-**Cloning Pi configuration does not copy your local Pi login.** The initializer does not assume that you have a Pi authentication file.
+**Copying Pi configuration does not copy your local Pi login.** The initializer does not assume that you have a Pi authentication file.
 
 To reuse an existing login, add an entry to `credentials.files`:
 
@@ -125,7 +147,13 @@ To reuse an existing login, add an entry to `credentials.files`:
 }
 ```
 
-Dino writes this file after cloning the Pi repository. It does not synchronize later changes or refreshed credentials back to your Mac.
+Dino applies this file as a credential, separately from ordinary configuration. It does not synchronize later changes or refreshed credentials back to your Mac.
+
+Add separate file mappings for `~/.pi/agent/mcp-auth.json` and `~/.pi/.env` if your setup requires them. Their workspace destinations are `.pi/agent/mcp-auth.json` and `.pi/.env`.
+
+Local credentials are authoritative on every reload. Dino replaces server-side credential changes without the ordinary configuration conflict rule. It does not retain credential contents in ordinary backups. Removing a previously managed credential mapping also removes its deployed file or environment entry.
+
+Existing processes retain their environment. Start a new process when an environment credential changes. Reload never restarts sessions or invokes Pi's `/reload`.
 
 If your provider uses an exported API key, add an environment mapping instead. For example, this entry belongs inside `credentials.environment`:
 
@@ -147,11 +175,11 @@ The workspace user has sudo. File permissions protect credentials from ordinary 
 
 ## Version and update behavior
 
-- **Nix packages:** `workspace/flake.lock` pins the input revisions. Rebuild does not update the lockfile.
+- **Nix packages:** `workspace/flake.lock` pins the input revisions. Neither rebuild nor reload updates the lockfile.
 - **Rex:** the starter `workspace/rex.nix` pins its binary URLs and checksums separately. Updating the flake lock does not change those pins.
-- **Pi configuration:** each rebuild clones the current head of `pi.branch`. The result reports the commit used.
+- **Pi configuration:** rebuild and reload deploy the current local source, including uncommitted and untracked configuration.
 - **Ubuntu:** the image alias and packages installed through apt can change independently of the Nix lock.
 
-Use `dino update` to refresh Nix inputs through an existing ready workspace. Review the resulting local lockfile before rebuilding. See [the update procedure](operations.md#update-packages).
+Use `dino update` to refresh Nix inputs through an existing ready workspace. Review the resulting local lockfile before reloading. See [the update procedure](operations.md#update-packages).
 
-Commit your recipe and lockfile in the configuration repository when you want to save them. Rebuild reads local working files, so committing or pushing is not a prerequisite.
+Commit your recipe and lockfile in the configuration repository when you want to save them. Rebuild and reload read local working files, so committing or pushing is not a prerequisite.

@@ -23,7 +23,7 @@ For a readiness check:
 dino doctor
 ```
 
-Doctor checks local inputs and credential sources, GitHub access to Pi configuration, managed Incus resources, host capacity, and guest readiness. Missing, stopped, or incompletely provisioned workspaces fail the check.
+Doctor checks local configuration sources, credential sources, managed Incus resources, host capacity, and guest readiness. Missing, stopped, or incompletely provisioned workspaces fail the check.
 
 ## Work through Rex or SSH
 
@@ -76,9 +76,9 @@ This forwards a web service to your local browser. It does not display a graphic
 dino rebuild
 ```
 
-Dino validates local inputs and GitHub access before asking for deletion approval. It then verifies host capacity and managed resources again during the remote operation.
+Dino validates local inputs before asking for deletion approval. It then verifies host capacity and managed resources again during the remote operation.
 
-The replacement installs the toolbox, clones Pi configuration, supplies credentials, and starts Rex. Dino retrieves the new SSH host key through Incus and checks the resulting Rex connection.
+The replacement installs the toolbox, copies local Pi configuration and mapped dotfiles, supplies credentials, and starts Rex. Dino retrieves the new SSH host key through Incus and checks the resulting Rex connection.
 
 Rebuilding reads uncommitted local configuration. It does not pull your configuration repository or trigger GitHub Actions.
 
@@ -92,7 +92,43 @@ Rebuilding reads uncommitted local configuration. It does not pull your configur
 | VPS operating system and Dino's Incus project, pool, network, and profile | Retained |
 | Cached base images on the host | May be reused; these are not backups of your configured workspace |
 
-Pi configuration follows the configured branch head each time. Nix package inputs remain locked unless you explicitly update them.
+Pi configuration comes from your current local source each time. Nix package inputs remain locked unless you explicitly update them.
+
+## Reload configuration
+
+```sh
+dino reload
+```
+
+Reload applies your current local toolbox, mapped dotfiles, Pi configuration, and declared credentials to the existing workspace. It does not recreate the container or delete project code, databases, history, or running sessions. It does not require clean Git status, a commit, or a push.
+
+Dino reads and validates local inputs before deployment. The workspace must already be running and ready. Reload does not bootstrap a host, resize managed infrastructure, or create the first workspace.
+
+### Conflicts and deletion
+
+Dino records checksums for ordinary managed files after deployment. Reload compares each server file against its recorded checksum before replacing or deleting it. Server-side edits cause a conflict instead of an overwrite.
+
+On the first reload of an older workspace, Dino also protects existing files that differ from your local source. It cannot reconstruct a deployment baseline that was never recorded.
+
+**Review reported conflicts before forcing replacement.** Force backs up conflicting ordinary configuration before applying local contents:
+
+```sh
+dino reload --force
+```
+
+If a previously managed file disappears from the selected local inputs, reload removes its deployed copy. It does not remove unrelated files or entire runtime directories. The same conflict protection applies to deletions.
+
+Credential files follow a separate rule: local sources are authoritative. Reload replaces their deployed contents without ordinary backups or conflict prompts. Removing a declared credential removes its previously managed destination. Credential values stay out of command arguments and ordinary diagnostics.
+
+### Running programs
+
+Reload preserves sessions and never invokes Pi's `/reload`. Use Pi's `/reload` yourself when you want an existing session to load changed configuration.
+
+Existing programs retain their process environment and loaded code. Start a new shell or process when it needs updated environment credentials or executables. Reload does not restart Rex automatically; service changes can require a deliberate later restart.
+
+Neovim installs missing plugins, language servers, and parsers according to its startup configuration. Reload does not wait for those downloads.
+
+A failed reload is an error, not a successful deployment. Review its reported state before retrying. File updates and package activation span multiple operations; do not assume that every external dependency or running process rolls back together.
 
 ## Update packages
 
@@ -109,13 +145,13 @@ Dino stages your Nix files in a temporary guest directory and updates the lock t
 
 The running toolbox is unchanged. Dino also refuses to replace local configuration that changed while the update ran.
 
-**Applying the update still requires a destructive rebuild.** Save your work before the next command:
+Apply the reviewed lockfile without replacing the workspace:
 
 ```sh
-dino rebuild
+dino reload
 ```
 
-Changing the package selection in `workspace/flake.nix` does not necessarily require a lock update. Change the list, then rebuild using the existing pinned package set.
+Changing the package selection in `workspace/flake.nix` does not necessarily require a lock update. Change the list, then reload using the existing pinned package set.
 
 Rex's separately pinned download in `workspace/rex.nix` needs its own intentional URL/checksum change. `dino update` updates flake inputs, not that derivation's embedded version.
 
@@ -147,7 +183,7 @@ dino status
 dino doctor
 ```
 
-Doctor needs the configured credentials and GitHub access. If those fail first, use `status` to inspect the VPS independently.
+Doctor needs the configured local sources and credentials. If those fail first, use `status` to inspect the VPS independently.
 
 ### SSH authentication or forwarding fails
 
@@ -167,9 +203,9 @@ Do not disable host-key verification to suppress a connection error. Check the a
 
 Check that referenced files exist and that referenced environment variables are exported in the process that starts Dino. Use absolute paths or `~/` references.
 
-For a `github` source, check `gh auth status`. The supplied GitHub token must read the configured Pi repository branch.
+For a `github` source, check `gh auth status`.
 
-A Pi configuration clone does not restore authentication by itself. Add a credential file or provider environment mapping as described in [configuration](configuration.md#pi-authentication).
+A Pi configuration transfer does not restore authentication by itself. Add a credential file or provider environment mapping as described in [configuration](configuration.md#pi-authentication).
 
 Never paste credential contents into logs or bug reports.
 
@@ -227,6 +263,9 @@ Local tests do not run a real infrastructure deployment. On the target VPS, veri
 4. `dino shell` reaches the guest account with sudo available inside the container.
 5. A Rex session stays available after disconnecting and reconnecting the client.
 6. A forwarded development port reaches the intended guest service.
+7. Reload applies changed configuration and credentials without ending an existing session.
+8. A server-side configuration edit causes a conflict; `--force` backs up and replaces it.
+9. Removing a managed local file removes only its deployed copy.
 
 ## Scope and security limits
 

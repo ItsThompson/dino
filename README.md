@@ -2,7 +2,7 @@
 
 Dino manages one disposable development workspace inside an Incus container on an Ubuntu VPS. Run the CLI on your Mac or Linux machine. Connect to the workspace through Rex or SSH.
 
-The VPS stays in place. Rebuilding replaces only the managed workspace, including its code, databases, shell history, credentials, and running sessions. Dino restores the declared tools and credentials from your configuration and existing local sources.
+The VPS stays in place. Rebuilding replaces only the managed workspace, including its code, databases, shell history, credentials, and running sessions. Dino restores declared tools, dotfiles, Pi configuration, and credentials from your local sources. Use `dino reload` to apply changes without replacing the workspace.
 
 ## How it works
 
@@ -27,7 +27,8 @@ On your local machine:
 
 - Node.js 22.12 or newer and npm.
 - Git and the system OpenSSH client.
-- [GitHub CLI](https://cli.github.com/), authenticated to an account that can read your Pi configuration repository.
+- [GitHub CLI](https://cli.github.com/), authenticated if your credential mappings use its token source.
+- Local Pi configuration and any files referenced by your recipe.
 - [Rex](https://www.superlogical.com/rex/docs/installation), including the `rex` command on your `PATH`.
 - An existing Ed25519 SSH identity and its public key.
 
@@ -85,14 +86,14 @@ Run the interactive initializer:
 dino init
 ```
 
-Or provide the inputs directly. Replace the repository URL with your own:
+Or provide the inputs directly:
 
 ```sh
 dino init \
   --host dino \
   --public-key "$HOME/.ssh/id_ed25519.pub" \
   --identity-file "$HOME/.ssh/id_ed25519" \
-  --pi-repository https://github.com/YOUR_USER/pi-config.git
+  --pi-source "$HOME/.pi/agent"
 ```
 
 This creates a separate local Git repository. It does not create or push a GitHub repository.
@@ -119,9 +120,9 @@ Approve the prompt to install and configure Incus. Bootstrap does not create the
 dino rebuild
 ```
 
-Approve the prompt. Dino checks local inputs and GitHub access, verifies managed Incus resources, and provisions a fresh workspace.
+Approve the prompt. Dino checks local configuration and credential sources, verifies managed Incus resources, and provisions a fresh workspace.
 
-A successful result includes its SSH address and the Pi configuration commit. Dino also verifies that Rex answers through the new SSH connection.
+A successful result includes its SSH address. Dino also verifies that Rex answers through the new SSH connection.
 
 ### 5. Connect Rex
 
@@ -133,11 +134,23 @@ Select `dino-workspace` in Rex. If the app does not share the CLI's saved hosts,
 
 Run `dino` without arguments to open the action wizard. See [operations](docs/operations.md) for daily use, package updates, port forwarding, and troubleshooting.
 
+### Apply local changes
+
+```sh
+dino reload
+```
+
+Reload applies the locked toolbox, mapped dotfiles, local Pi configuration, and credentials to the existing workspace. It preserves code, history, and running sessions. It never invokes Pi's `/reload` or restarts your sessions.
+
+Dino detects edits to managed configuration on the server. Review conflicts before using `dino reload --force` to back up and replace them. Local credentials always replace their deployed copies without ordinary backups.
+
+See [reload behavior](docs/operations.md#reload-configuration) for deletion, conflict, and first-adoption rules.
+
 ## Configuration
 
-The toolbox lives in `~/.dino/workspace/flake.nix`. Operational settings and credential references live in `~/.dino/dino.json`.
+The toolbox lives in `~/.dino/workspace/flake.nix`. Operational settings, local Pi sources, dotfile mappings, and credential references live in `~/.dino/dino.json`.
 
-Rebuild uses your local working files, including uncommitted changes. No GitHub Actions workflow or configuration push is required.
+Rebuild and reload use your local working files, including uncommitted and untracked configuration. No GitHub Actions workflow or configuration push is required.
 
 See [configuration](docs/configuration.md) for credential sources, version pinning, and supported settings. Use `dino --help` or `dino COMMAND --help` for command syntax.
 
@@ -146,8 +159,8 @@ See [configuration](docs/configuration.md) for credential sources, version pinni
 - The workspace user has passwordless sudo inside an unprivileged container. It has no Dino-provided host mount or Incus management socket.
 - Containers share the host kernel. They are not equivalent to virtual machines for security isolation.
 - Credentials supplied to the workspace are accessible to its sudo-capable programs. A rebuild cannot undo external actions or revoke leaked tokens.
-- Nix pins the toolbox inputs, not the entire Ubuntu system. Pi configuration follows the configured branch head.
-- A passing local test suite does not verify live provisioning. Validate the first bootstrap, rebuild, guest SSH connection, and Rex session on your target VPS.
+- Nix pins the toolbox inputs, not the entire Ubuntu system. Pi configuration comes from your local source, not a Git branch.
+- A passing local test suite does not verify live provisioning. Validate the first bootstrap, rebuild, reload, guest SSH connection, and Rex session on your target VPS.
 
 ## Development
 
