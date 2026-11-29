@@ -2,6 +2,7 @@ export enum Action {
   INIT = 'init',
   BOOTSTRAP = 'bootstrap',
   REBUILD = 'rebuild',
+  RELOAD = 'reload',
   UPDATE = 'update',
   STATUS = 'status',
   REPOS = 'repos',
@@ -11,8 +12,9 @@ export enum Action {
 }
 
 export const actions = [
-  { value: Action.INIT, label: 'Create configuration', description: 'Create a separate configuration repository with a Nix toolbox' },
+  { value: Action.INIT, label: 'Create configuration', description: 'Create local configuration references with a pinned Nix toolbox' },
   { value: Action.BOOTSTRAP, label: 'Prepare VPS host', description: 'Install and configure Incus without reinstalling the VPS' },
+  { value: Action.RELOAD, label: 'Reload workspace', description: 'Apply local toolbox, configuration, and credentials without deleting the workspace' },
   { value: Action.REBUILD, label: 'Rebuild workspace', description: 'Erase and recreate the disposable workspace' },
   { value: Action.UPDATE, label: 'Update toolbox lockfile', description: 'Update local Nix pins through an existing workspace without deploying them' },
   { value: Action.STATUS, label: 'Show resource usage', description: 'Show workspace readiness and host/workspace resource usage' },

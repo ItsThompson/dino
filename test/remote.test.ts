@@ -25,7 +25,8 @@ describe('remote transport', () => {
       version: 1, host: 'dino', instance: 'workspace', user: 'dev', image: 'images:ubuntu/24.04',
       limits: { cpus: 4, memoryGiB: 6, diskGiB: 50, poolGiB: 60 },
       ssh: { alias: 'dino-workspace', publicKey: '~/.ssh/dino.pub', identityFile: '~/.ssh/dino' },
-      pi: { repository: 'https://github.com/example/pi-config.git', branch: 'main' },
+      pi: { source: '~/.pi/agent', exclude: ['extensions/pi-fleet'] },
+      files: [],
       credentials: { environment: {}, files: [] },
     });
     expect(await remote({ operation: RemoteOperation.REBUILD, config, credentials: { environment: { GH_TOKEN: 'secret-token' }, files: [] } })).toEqual({ ready: true });

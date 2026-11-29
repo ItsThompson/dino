@@ -11,7 +11,7 @@ const options = {
   host: 'build-host',
   publicKey: '~/.ssh/id_ed25519.pub',
   identityFile: '~/.ssh/id_ed25519',
-  piRepository: 'https://github.com/example/pi.git',
+  piSource: '~/.pi/agent',
 };
 
 async function temporaryDirectory(): Promise<string> {
@@ -29,7 +29,7 @@ describe('configuration validation', () => {
     version: 1,
     host: 'build-host',
     ssh: { publicKey: options.publicKey, identityFile: options.identityFile },
-    pi: { repository: options.piRepository },
+    pi: { source: options.piSource },
   };
 
   it.each([
@@ -55,10 +55,10 @@ describe('configuration validation', () => {
     { ssh: { publicKey: '~/key', identityFile: '~/key', alias: 'workspace:22' } },
     { ssh: { publicKey: '~/key\nkey', identityFile: '~/key' } },
     { ssh: { publicKey: '~/key', identityFile: '~/key', unknown: true } },
-    { pi: { repository: 'https://github.com/example/pi.git?token=secret' } },
-    { pi: { repository: 'https://user:secret@github.com/example/pi' } },
-    { pi: { repository: options.piRepository, branch: '-main' } },
-    { pi: { repository: options.piRepository, branch: '../main' } },
+    { pi: { repository: 'https://github.com/example/pi' } },
+    { pi: { source: '~other/agent' } },
+    { pi: { source: options.piSource, branch: 'main' } },
+    { pi: { source: options.piSource, exclude: ['../outside'] } },
     { credentials: { environment: { TOKEN: { type: 'env', name: 'TOKEN', value: 'secret' } } } },
     { credentials: { environment: { TOKEN: { type: 'github', hostname: '-evil' } } } },
     { credentials: { environment: { TOKEN: { type: 'file', path: '~other/secret' } } } },
@@ -79,7 +79,39 @@ describe('configuration validation', () => {
     expect(ConfigSchema.safeParse({ ...input, credentials: { environment: { [name]: { type: 'env', name: 'TOKEN' } } } }).success).toBe(false);
   });
 
-  it.each(['.profile', '.bashrc', '.bash_profile', '.bash_login', '.pam_environment', '.ssh/authorized_keys', '.nix-profile/bin/gh', '.local/bin/gh', 'repo/.git/config', '.config/dino/environment', '.config/systemd/user/token.service'])('rejects reserved credential file destination %s', (destination) => {
+  it.each(['.profile', '.bashrc', '.bash_profile', '.bash_login', '.pam_environment', '.zshenv', '.ssh/authorized_keys', '.nix-profile/bin/gh', '.local/bin/gh', 'repo/.git/config', '.config/dino/environment', '.config/systemd/user/token.service'])('rejects reserved credential file destination %s', (destination) => {
+    expect(ConfigSchema.safeParse({ ...input, credentials: { files: [{ source: { type: 'env', name: 'TOKEN' }, destination }] } }).success).toBe(false);
+  });
+
+  it.each([
+    [{ source: '~/one', destination: '.config/nvim' }, { source: '~/two', destination: '.config/nvim' }],
+    [{ source: '~/one', destination: '.config/nvim' }, { source: '~/two', destination: '.config/nvim/plugin' }],
+    [{ source: '~/one', destination: '.pi/agent/settings.json' }],
+    [{ source: '~/one', destination: '../outside' }],
+    [{ source: '~/one', destination: '/outside' }],
+    [{ source: '~/one', destination: '.zshenv' }],
+    [{ source: '~/one', destination: '.ssh/authorized_keys' }],
+    [{ source: '~/one', destination: 'repo/.git/config' }],
+  ])('rejects duplicate, overlapping, reserved, and unsafe mappings: %j', (...files) => {
+    expect(ConfigSchema.safeParse({ ...input, files }).success).toBe(false);
+  });
+
+  it('allows explicit ordinary .zshrc and .gitconfig mappings', () => {
+    const files = [{ source: '~/zshrc', destination: '.zshrc' }, { source: '~/gitconfig', destination: '.gitconfig' }];
+    expect(ConfigSchema.safeParse({ ...input, files }).success).toBe(true);
+  });
+
+  it('rejects mappings that overlap credentials or credential ancestors', () => {
+    const credentials = { files: [{ source: { type: 'env', name: 'AUTH' }, destination: '.config/example/auth.json' }] };
+    expect(ConfigSchema.safeParse({ ...input, files: [{ source: '~/config', destination: '.config/example' }], credentials }).success).toBe(false);
+    expect(ConfigSchema.safeParse({ ...input, credentials: { files: [
+      { source: { type: 'env', name: 'ONE' }, destination: '.tokens' },
+      { source: { type: 'env', name: 'TWO' }, destination: '.tokens/nested' },
+    ] } }).success).toBe(false);
+  });
+
+  it.each(['.pi', '.pi/agent', '.config', '.pi/reflections', '.pi/workflow-state', '.pi/agent/sessions/session.jsonl', '.pi/agent/logs/debug.log', '.pi/agent/trust.json', '.pi/agent/models-store.json', '.pi/agent/pi-crash.log', '.pi/agent/node_modules/package/index.js', '.pi/agent/cache/data', '.pi/agent/.cache/data'])('protects Pi runtime state and directory roots from all file references: %s', destination => {
+    expect(ConfigSchema.safeParse({ ...input, files: [{ source: '~/source', destination }] }).success).toBe(false);
     expect(ConfigSchema.safeParse({ ...input, credentials: { files: [{ source: { type: 'env', name: 'TOKEN' }, destination }] } }).success).toBe(false);
   });
 
@@ -167,7 +199,8 @@ describe('configuration initialization', () => {
     expect(config.image).toBe('images:ubuntu/24.04');
     expect(config.limits).toEqual({ cpus: 4, memoryGiB: 6, diskGiB: 50, poolGiB: 60 });
     expect(config.ssh).toEqual({ alias: 'dino-workspace', publicKey: options.publicKey, identityFile: options.identityFile });
-    expect(config.pi).toEqual({ repository: options.piRepository, branch: 'main' });
+    expect(config.pi).toEqual({ source: options.piSource, exclude: ['extensions/pi-fleet'] });
+    expect(config.files).toEqual([]);
     expect(config.credentials).toEqual({ environment: { GH_TOKEN: { type: 'github', hostname: 'github.com' } }, files: [] });
     expect(await readFile(join(directory, '.gitignore'), 'utf8')).toContain('.state/');
     expect(await readdir(join(directory, 'workspace'))).toEqual(['flake.lock', 'flake.nix', 'rex.nix']);
@@ -178,6 +211,7 @@ describe('configuration initialization', () => {
     expect(flake).toContain('buildEnv');
     expect(flake).toContain('pi-coding-agent');
     expect(flake).toContain('nodejs_24');
+    expect(flake).toContain('bashInteractive zsh');
     expect(flake).not.toContain('github:');
   });
 });

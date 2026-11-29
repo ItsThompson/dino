@@ -1,8 +1,9 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readFile, realpath } from 'node:fs/promises';
+import { expandHome } from '../files/expand-home.js';
 import type { Config, CredentialDependencies, ResolvedCredentials, Source } from './schemas.js';
 
-export async function resolveCredentials(config: Config, dependencies: CredentialDependencies): Promise<ResolvedCredentials> {
+export async function resolveCredentials(config: Config, dependencies: CredentialDependencies, directory = process.cwd()): Promise<ResolvedCredentials> {
+  const configDirectory = await realpath(directory);
   const resolveSource = async (source: Source, label: string): Promise<Buffer> => {
     let content: Buffer;
     try {
@@ -10,10 +11,7 @@ export async function resolveCredentials(config: Config, dependencies: Credentia
         const value = dependencies.environment[source.name];
         content = Buffer.from(value ?? '', 'utf8');
       } else if (source.type === 'file') {
-        let path = source.path;
-        if (path === '~') path = dependencies.homeDirectory;
-        if (path.startsWith('~/')) path = join(dependencies.homeDirectory, path.slice(2));
-        content = await readFile(path);
+        content = await readFile(expandHome(source.path, dependencies.homeDirectory, configDirectory));
       } else {
         const token = await dependencies.run('gh', ['auth', 'token', '--hostname', source.hostname]);
         content = Buffer.from(token.trim(), 'utf8');

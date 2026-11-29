@@ -8,6 +8,15 @@ describe('CLI entry points', () => {
     expect(program.commands.map(command => command.name()).sort()).toEqual(actions.map(action => action.value).sort());
   });
 
+  it('exposes local Pi sources and a force option for non-destructive reloads', () => {
+    const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
+    const init = program.commands.find(command => command.name() === 'init')!;
+    const reload = program.commands.find(command => command.name() === 'reload')!;
+    expect(init.options.map(option => option.long)).toContain('--pi-source');
+    expect(init.options.map(option => option.long)).not.toContain('--pi-repository');
+    expect(reload.options.map(option => option.long)).toEqual(['--force']);
+  });
+
   it('refuses an unattended rebuild without explicit approval before reading credentials or connecting', async () => {
     const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
     await expect(program.parseAsync(['rebuild'], { from: 'user' })).rejects.toThrow('require --yes');
@@ -20,6 +29,6 @@ describe('CLI entry points', () => {
 
   it('requires credential-free configuration inputs for unattended initialization', async () => {
     const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
-    await expect(program.parseAsync(['init'], { from: 'user' })).rejects.toThrow('Provide --host, --public-key, and --pi-repository');
+    await expect(program.parseAsync(['init'], { from: 'user' })).rejects.toThrow('Provide --host and --public-key');
   });
 });

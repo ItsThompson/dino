@@ -16,8 +16,8 @@ describe('workspace SSH connection', () => {
     await mkdir(join(home, '.ssh'));
     const original = 'Host dino\n  HostName example.com\n  User root\n';
     await writeFile(join(home, '.ssh', 'config'), original);
-    const config = ConfigSchema.parse({ host: 'dino', version: 1, ssh: { publicKey: '~/.ssh/dino.pub', identityFile: '~/.ssh/dino' }, pi: { repository: 'https://github.com/example/config.git' } });
-    const connection = { ipv4: '10.93.0.2', hostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEkey', piCommit: 'a'.repeat(40) };
+    const config = ConfigSchema.parse({ host: 'dino', version: 1, ssh: { publicKey: '~/.ssh/dino.pub', identityFile: '~/.ssh/dino' }, pi: { source: '~/.pi/agent' } });
+    const connection = { ipv4: '10.93.0.2', hostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEkey' };
     await configureConnection({ directory, homeDirectory: home, config, connection });
     await configureConnection({ directory, homeDirectory: home, config, connection });
     const sshConfig = await readFile(join(home, '.ssh', 'config'), 'utf8');

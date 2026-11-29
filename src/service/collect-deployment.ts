@@ -1,0 +1,18 @@
+import { collectConfigFiles } from '../config/collect-config-files.js';
+import { collectNixFiles } from '../config/collect-nix-files.js';
+import { resolveCredentials } from '../config/resolve-credentials.js';
+import type { Config } from '../config/schemas.js';
+import type { ServiceDependencies } from './types.js';
+
+export async function collectDeployment(config: Config, deps: ServiceDependencies) {
+  const [nixFiles, configFiles, credentials] = await Promise.all([
+    collectNixFiles(deps.directory),
+    collectConfigFiles(config, deps.directory, deps.homeDirectory),
+    resolveCredentials(config, {
+      homeDirectory: deps.homeDirectory,
+      environment: deps.environment,
+      run: async (command, args) => (await deps.run({ command, args })).stdout,
+    }, deps.directory),
+  ]);
+  return { nixFiles, configFiles, credentials };
+}

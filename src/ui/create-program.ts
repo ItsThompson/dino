@@ -15,7 +15,7 @@ export function createProgram(options: ProgramOptions): Command {
   const program = new Command('dino')
     .description('Manage one disposable Incus development workspace over SSH')
     .version(options.version)
-    .option('--config <directory>', 'configuration repository', join(options.homeDirectory, '.dino'));
+    .option('--config <directory>', 'configuration directory', join(options.homeDirectory, '.dino'));
 
   const execute = async (action: Action, actionOptions: ActionOptions) => {
     const directory = resolve(program.opts<{ config: string }>().config);
@@ -33,9 +33,10 @@ export function createProgram(options: ProgramOptions): Command {
       progress: message => process.stderr.write(`${message}\n`),
     });
     let result: RemoteResult;
-    if (action === Action.INIT) result = await initialize(directory, actionOptions, options.interactive, runProcess);
+    if (action === Action.INIT) result = await initialize(directory, actionOptions, options.interactive);
     else if (action === Action.BOOTSTRAP) result = await service.bootstrap(actionOptions.yes ?? false);
     else if (action === Action.REBUILD) result = await service.rebuild(actionOptions.yes ?? false);
+    else if (action === Action.RELOAD) result = await service.reload(actionOptions.force ?? false);
     else result = await service[action]();
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   };
@@ -43,11 +44,12 @@ export function createProgram(options: ProgramOptions): Command {
   for (const definition of actions) {
     const command = program.command(definition.value).description(definition.description);
     if (definition.value === Action.BOOTSTRAP || definition.value === Action.REBUILD) command.option('--yes', 'confirm the host change or irreversible deletion');
+    if (definition.value === Action.RELOAD) command.option('--force', 'back up and replace conflicting server configuration edits');
     if (definition.value === Action.INIT) {
       command.option('--host <destination>', 'existing SSH destination for VPS administration')
         .option('--public-key <file>', 'existing Ed25519 public key to authorize in the workspace')
         .option('--identity-file <file>', 'existing private key path, never uploaded')
-        .option('--pi-repository <url>', 'HTTPS URL of your Pi configuration repository');
+        .option('--pi-source <directory>', 'local Pi agent configuration directory', '~/.pi/agent');
     }
     command.action(async (actionOptions: ActionOptions) => execute(definition.value, actionOptions));
   }
@@ -57,6 +59,12 @@ export function createProgram(options: ProgramOptions): Command {
     intro('dino: disposable development workspace');
     const action = await select({ message: 'What would you like to do?', options: actions });
     if (isCancel(action)) throw new CancelledError();
+    if (action === Action.RELOAD) {
+      const force = await confirm({ message: 'Back up and replace conflicting server configuration edits?', initialValue: false });
+      if (isCancel(force)) throw new CancelledError();
+      await execute(action, { force });
+      return;
+    }
     await execute(action, {});
   });
   return program;

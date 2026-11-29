@@ -7,7 +7,7 @@ export async function initializeConfig(directory: string, options: InitializeOpt
     version: 1,
     host: options.host,
     ssh: { publicKey: options.publicKey, identityFile: options.identityFile },
-    pi: { repository: options.piRepository },
+    pi: { source: options.piSource },
     credentials: { environment: { GH_TOKEN: { type: 'github', hostname: 'github.com' } }, files: [] },
   });
   if (!result.success) throw new Error('Invalid initialization options');

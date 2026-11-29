@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ConfigSchema } from '../src/config/schemas.js';
 import { loadConfig } from '../src/config/load-config.js';
 import { collectNixFiles } from '../src/config/collect-nix-files.js';
+import { collectConfigFiles } from '../src/config/collect-config-files.js';
 import { runProcess } from '../src/process/run-process.js';
 import { readAuthorizedKey } from '../src/service/read-authorized-key.js';
 import { createWorkspaceFixture } from './helpers/create-workspace-fixture.js';
@@ -54,6 +55,7 @@ describe('local and remote configuration contract', () => {
         operation: 'rebuild', config, credentials: { environment, files: [] },
         authorizedKey: (await readFile(join(fixture.home, '.ssh', 'key.pub'), 'utf8')).trim(),
         nixFiles: await collectNixFiles(fixture.directory),
+        configFiles: await collectConfigFiles(await loadConfig(fixture.directory), fixture.directory, fixture.home),
       }),
     });
     expect(result.stdout.trim()).toBe(accepted ? 'accepted' : 'rejected');

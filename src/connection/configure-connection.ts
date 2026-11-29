@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir, readFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readFile, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Config } from '../config/schemas.js';
 import type { Connection } from '../remote/schemas.js';
@@ -19,6 +19,7 @@ export async function configureConnection(options: {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     if ((await lstat(directory)).isSymbolicLink()) throw new Error(`Refusing a symlink for SSH state: ${directory}`);
   }
+  const configDirectory = await realpath(options.directory);
   const quotePath = (path: string) => `"${path.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%')}"`;
   const generatedPath = join(state, 'ssh_config');
   const knownHostsPath = join(state, 'known_hosts');
@@ -49,7 +50,7 @@ export async function configureConnection(options: {
     `  HostName ${options.connection.ipv4}`,
     `  User ${options.config.user}`,
     `  ProxyJump ${options.config.host}`,
-    `  IdentityFile ${quotePath(expandHome(options.config.ssh.identityFile, options.homeDirectory))}`,
+    `  IdentityFile ${quotePath(expandHome(options.config.ssh.identityFile, options.homeDirectory, configDirectory))}`,
     '  IdentitiesOnly yes',
     `  UserKnownHostsFile ${quotePath(knownHostsPath)}`,
     `  HostKeyAlias ${options.config.ssh.alias}`,

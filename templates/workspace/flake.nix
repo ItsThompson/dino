@@ -15,7 +15,7 @@
         {
           inherit pkgs;
           tools = with pkgs; [
-            bashInteractive coreutils findutils gnugrep gnused gawk
+            bashInteractive zsh coreutils findutils gnugrep gnused gawk
             git git-lfs gh openssh curl wget cacert
             nodejs_24 python3 uv pi-coding-agent rex
             gcc gnumake cmake ninja pkg-config

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasPathOverlap, relativeDestination } from './destination-schema.js';
 
 const connectionText = z.string().min(1).regex(/^[^\x00-\x1f\x7f]+$/, 'Control characters are not allowed');
 const localPath = connectionText.refine((value) => !value.startsWith('~') || value === '~' || value.startsWith('~/'), 'Use ~ only for the current home directory');
@@ -8,16 +9,10 @@ const destinationName = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'Credential enviro
   (name) => !/^(HOME|PATH|SHELL|USER|LOGNAME|IFS|ENV|BASH_ENV|BASHOPTS|SHELLOPTS|CDPATH|GLOBIGNORE|PROMPT_COMMAND|ZDOTDIR|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|SSH_AUTH_SOCK|SSH_AGENT_PID|NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*|PYTHON.*|GIT_.*|NIX_.*|BASH_FUNC_.*)$/.test(name),
   'Reserved environment variable',
 );
-const relativeDestination = connectionText.refine(
-  (value) => !value.startsWith('/') && !value.includes('\\') && value.split('/').every((part) => part !== '' && part !== '.' && part !== '..') && !value.startsWith('~'),
-  'Destination must be a relative path inside the user home directory',
-).refine((value) => {
-  const parts = value.split('/');
-  const reservedFiles = ['.profile', '.bashrc', '.bash_profile', '.bash_login', '.pam_environment'];
-  return !reservedFiles.includes(value) && !parts.includes('.git')
-    && !['.ssh', '.nix-profile', '.local'].includes(parts[0] ?? '')
-    && !['.config/dino', '.config/systemd'].some((prefix) => value === prefix || value.startsWith(`${prefix}/`));
-}, 'Reserved credential destination');
+const excludePatterns = z.array(connectionText.refine(
+  (value) => !value.startsWith('/') && !value.includes('\\') && value.split('/').every(part => part !== '..' && part !== '.' && part !== ''),
+  'Excludes must be relative paths or glob patterns without traversal',
+));
 
 export const SourceSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('env'), name: environmentName }),
@@ -43,9 +38,14 @@ export const ConfigSchema = z.strictObject({
     identityFile: localPath,
   }),
   pi: z.strictObject({
-    repository: connectionText.regex(/^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*(?:\.git)?$/, 'Use an HTTPS GitHub repository URL'),
-    branch: connectionText.regex(/^[A-Za-z0-9][A-Za-z0-9_./-]*$/, 'Invalid branch').max(101).refine(branch => !branch.includes('..') && branch.split('/').every(part => part !== '' && !part.startsWith('.') && !part.endsWith('.') && !part.endsWith('.lock')), 'Invalid branch').default('main'),
+    source: localPath,
+    exclude: excludePatterns.default(['extensions/pi-fleet']),
   }),
+  files: z.array(z.strictObject({
+    source: localPath,
+    destination: relativeDestination,
+    exclude: excludePatterns.default([]),
+  })).default([]),
   credentials: z.strictObject({
     environment: z.preprocess((value, context) => {
       // Zod strips this key before it validates record entries.
@@ -54,16 +54,30 @@ export const ConfigSchema = z.strictObject({
       }
       return value;
     }, z.record(destinationName, SourceSchema)).default({}),
-    files: z.array(z.strictObject({ source: SourceSchema, destination: relativeDestination })).default([]),
+    files: z.array(z.strictObject({
+      source: SourceSchema,
+      destination: relativeDestination.refine(value => value !== '.pi/agent', 'Pi agent destination must remain a directory'),
+    })).default([]),
   }).superRefine((credentials, context) => {
-    const destinations = new Set<string>();
+    const destinations: string[] = [];
     for (const [index, file] of credentials.files.entries()) {
-      if (destinations.has(file.destination)) {
-        context.addIssue({ code: 'custom', message: 'Duplicate credential destination', path: ['files', index, 'destination'] });
+      if (destinations.some(destination => hasPathOverlap(destination, file.destination))) {
+        context.addIssue({ code: 'custom', message: 'Duplicate or overlapping credential destination', path: ['files', index, 'destination'] });
       }
-      destinations.add(file.destination);
+      destinations.push(file.destination);
     }
   }).prefault({}),
+}).superRefine((config, context) => {
+  const destinations = ['.pi/agent'];
+  for (const [index, file] of config.files.entries()) {
+    if (destinations.some(destination => hasPathOverlap(destination, file.destination))) {
+      context.addIssue({ code: 'custom', message: 'Duplicate or overlapping configuration destination', path: ['files', index, 'destination'] });
+    }
+    if (config.credentials.files.some(credential => hasPathOverlap(credential.destination, file.destination))) {
+      context.addIssue({ code: 'custom', message: 'Configuration destination overlaps a credential destination', path: ['files', index, 'destination'] });
+    }
+    destinations.push(file.destination);
+  }
 }).refine((config) => config.ssh.alias.toLowerCase() !== config.host.toLowerCase(), {
   message: 'Workspace SSH alias must differ from the host alias',
   path: ['ssh', 'alias'],
@@ -75,7 +89,7 @@ export interface InitializeOptions {
   host: string;
   publicKey: string;
   identityFile: string;
-  piRepository: string;
+  piSource: string;
 }
 export interface CredentialDependencies {
   homeDirectory: string;
@@ -85,6 +99,11 @@ export interface CredentialDependencies {
 export interface ResolvedCredentials {
   environment: Record<string, string>;
   files: Array<{ destination: string; content: string }>;
+}
+export interface ConfigFile {
+  destination: string;
+  content: string;
+  mode: 420 | 493;
 }
 export interface NixFile {
   path: string;

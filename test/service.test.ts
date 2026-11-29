@@ -49,21 +49,19 @@ describe('workspace rebuild', () => {
     expect(calls).toEqual([]);
   });
 
-  it('does not contact Incus when the supplied GitHub credential cannot access Pi configuration', async () => {
+  it('does not contact Incus when the local Pi source is missing', async () => {
     const fixture = await createWorkspaceFixture();
     directories.push(fixture.home);
+    await rm(join(fixture.home, '.pi/agent'), { recursive: true });
     const calls: RemoteRequest[] = [];
     const service = createWorkspaceService({
-      directory: fixture.directory, homeDirectory: fixture.home, environment: { LOCAL_TOKEN: 'expired-token' },
-      run: async request => {
-        if (request.command === 'gh') throw new Error('authentication rejected');
-        return { stdout: '', stderr: '' };
-      },
+      directory: fixture.directory, homeDirectory: fixture.home, environment: { LOCAL_TOKEN: 'existing-token' },
+      run: async () => ({ stdout: '', stderr: '' }),
       interactive: async () => {},
       remote: async request => { calls.push(request); return { ready: true }; },
       confirm: async () => true, progress: () => {},
     });
-    await expect(service.rebuild(true)).rejects.toThrow('Cannot access the Pi configuration repository');
+    await expect(service.rebuild(true)).rejects.toThrow();
     expect(calls).toEqual([]);
   });
 
@@ -96,16 +94,19 @@ describe('workspace rebuild', () => {
       remote: async request => {
         calls.push(request);
         if (request.operation === RemoteOperation.PREFLIGHT) return { ready: true };
-        return { ipv4: '10.93.0.2', hostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEhost', piCommit: 'a'.repeat(40) };
+        return { ipv4: '10.93.0.2', hostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEhost' };
       },
       confirm: async () => true, progress: message => { progress.push(message); },
     });
-    await expect(service.rebuild(false)).resolves.toEqual({ ready: true, address: 'ssh://dino-workspace', piCommit: 'a'.repeat(40) });
+    await expect(service.rebuild(false)).resolves.toEqual({ ready: true, address: 'ssh://dino-workspace' });
     expect(calls.map(call => call.operation)).toEqual([RemoteOperation.PREFLIGHT, RemoteOperation.REBUILD]);
     expect(calls[1]?.credentials?.environment).toEqual({ GH_TOKEN: 'local-existing-token' });
     expect(calls[1]?.nixFiles?.map(file => file.path)).toContain('flake.lock');
+    expect(calls[1]?.configFiles).toEqual([
+      { destination: '.pi/agent/settings.json', content: Buffer.from('{"local":true}').toString('base64'), mode: 0o644 },
+    ]);
+    expect(calls[0]?.configFiles).toEqual(calls[1]?.configFiles);
     expect(processes).toEqual([
-      ['gh', 'api', '--hostname', 'github.com', '--silent', 'repos/example/pi-config/branches/main'],
       ['rex', 'version'],
       ['rex', '-S', 'ssh://dino-workspace', 'ls', '--json'],
     ]);

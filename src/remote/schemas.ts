@@ -1,10 +1,11 @@
 import { z } from 'zod';
-import type { Config, NixFile, ResolvedCredentials } from '../config/schemas.js';
+import type { Config, ConfigFile, NixFile, ResolvedCredentials } from '../config/schemas.js';
 
 export enum RemoteOperation {
   BOOTSTRAP = 'bootstrap',
   PREFLIGHT = 'preflight',
   REBUILD = 'rebuild',
+  RELOAD = 'reload',
   UPDATE = 'update',
   STATUS = 'status',
   REPOS = 'repos',
@@ -16,6 +17,8 @@ export interface RemoteRequest {
   config: Config;
   authorizedKey?: string;
   nixFiles?: NixFile[];
+  configFiles?: ConfigFile[];
+  force?: boolean;
   credentials?: ResolvedCredentials;
 }
 
@@ -27,7 +30,6 @@ export const envelopeSchema = z.discriminatedUnion('ok', [
 export const connectionSchema = z.object({
   ipv4: z.ipv4(),
   hostKey: z.string().regex(/^ssh-ed25519 [A-Za-z0-9+/=]+(?: [^\r\n]*)?$/),
-  piCommit: z.string().regex(/^[a-f0-9]{40}$/),
 });
 export type Connection = z.infer<typeof connectionSchema>;
 export type RemoteResult = z.infer<ReturnType<typeof z.json>>;
