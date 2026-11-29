@@ -13,7 +13,7 @@ export const relativeDestination = z.string().min(1).refine(
   ];
   return !['.pi', '.config'].includes(value)
     && !runtimePaths.some(prefix => value === prefix || value.startsWith(`${prefix}/`))
-    && !reservedFiles.includes(parts[0] ?? '') && !parts.includes('.git')
+    && !reservedFiles.includes(parts[0] ?? '') && !parts.some(part => part === '.git' || part === 'node_modules')
     && !['.ssh', '.nix-profile', '.local'].includes(parts[0] ?? '')
     && !['.config/dino', '.config/systemd'].some((prefix) => value === prefix || value.startsWith(`${prefix}/`));
 }, 'Reserved file destination');

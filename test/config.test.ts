@@ -115,6 +115,11 @@ describe('configuration validation', () => {
     expect(ConfigSchema.safeParse({ ...input, credentials: { files: [{ source: { type: 'env', name: 'TOKEN' }, destination }] } }).success).toBe(false);
   });
 
+  it.each(['node_modules', 'node_modules/token', '.config/example/node_modules/token', 'nested/node_modules/deep/token'])('rejects node_modules components in ordinary and credential destinations: %s', destination => {
+    expect(ConfigSchema.safeParse({ ...input, files: [{ source: '~/source', destination }] }).success).toBe(false);
+    expect(ConfigSchema.safeParse({ ...input, credentials: { files: [{ source: { type: 'env', name: 'TOKEN' }, destination }] } }).success).toBe(false);
+  });
+
   it('permits an explicit Pi auth file reference', () => {
     expect(ConfigSchema.safeParse({ ...input, credentials: { files: [{ source: { type: 'file', path: '~/.pi/agent/auth.json' }, destination: '.pi/agent/auth.json' }] } }).success).toBe(true);
   });
