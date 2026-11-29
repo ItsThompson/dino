@@ -116,7 +116,7 @@ On the first reload of an older workspace, Dino also protects existing files tha
 dino reload --force
 ```
 
-If a previously managed file disappears from the selected local inputs, reload removes its deployed copy. It does not remove unrelated files or entire runtime directories. The same conflict protection applies to deletions.
+If a previously managed file disappears from the selected local inputs, reload removes its deployed copy. It leaves unrelated files and session directories untouched. The same conflict protection applies to deletions. Pi dependency directories are staged and replaced separately from ordinary files.
 
 Credential files follow a separate rule: local sources are authoritative. Reload replaces their deployed contents without ordinary backups or conflict prompts. Removing a declared credential removes its previously managed destination. Credential values stay out of command arguments and ordinary diagnostics.
 
@@ -130,7 +130,7 @@ Neovim installs missing plugins, language servers, and parsers according to its 
 
 The toolbox uses a dedicated Nix profile and preserves unrelated profile entries. An older workspace can still expose removed legacy tools through its original default profile. Reload does not delete that legacy entry automatically. A foreign executable in `~/.local/bin` also blocks a conflicting toolbox shim instead of being overwritten, even with `--force`.
 
-A failed reload is an error, not a successful deployment. Review its reported state before retrying. File updates and package activation span multiple operations; do not assume that every external dependency or running process rolls back together.
+A failed reload is an error, not a successful deployment. Review its reported state before retrying. File updates and package activation span multiple operations; do not assume that every external dependency or running process rolls back together. If rollback fails, Dino retains a private recovery directory and reports its path. Inspect that directory before removing it.
 
 ## Update packages
 
