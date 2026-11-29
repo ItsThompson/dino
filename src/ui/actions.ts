@@ -1,0 +1,23 @@
+export enum Action {
+  INIT = 'init',
+  BOOTSTRAP = 'bootstrap',
+  REBUILD = 'rebuild',
+  UPDATE = 'update',
+  STATUS = 'status',
+  REPOS = 'repos',
+  DOCTOR = 'doctor',
+  SHELL = 'shell',
+  CONNECT = 'connect',
+}
+
+export const actions = [
+  { value: Action.INIT, label: 'Create configuration', description: 'Create a separate configuration repository with a Nix toolbox' },
+  { value: Action.BOOTSTRAP, label: 'Prepare VPS host', description: 'Install and configure Incus without reinstalling the VPS' },
+  { value: Action.REBUILD, label: 'Rebuild workspace', description: 'Erase and recreate the disposable workspace' },
+  { value: Action.UPDATE, label: 'Update toolbox lockfile', description: 'Update local Nix pins through an existing workspace without deploying them' },
+  { value: Action.STATUS, label: 'Show resource usage', description: 'Show workspace readiness and host/workspace resource usage' },
+  { value: Action.REPOS, label: 'List repositories', description: 'Find repositories under the workspace ~/code directory' },
+  { value: Action.DOCTOR, label: 'Diagnose workspace', description: 'Check configuration, credentials, Incus, and workspace readiness' },
+  { value: Action.SHELL, label: 'Open workspace shell', description: 'Open an SSH shell in the disposable workspace' },
+  { value: Action.CONNECT, label: 'Connect Rex', description: 'Check the Rex connection and register the workspace host' },
+];

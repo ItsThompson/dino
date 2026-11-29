@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest';
+import { createProgram } from '../src/ui/create-program.js';
+import { actions } from '../src/ui/actions.js';
+
+describe('CLI entry points', () => {
+  it('exposes the same actions as the wizard', () => {
+    const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
+    expect(program.commands.map(command => command.name()).sort()).toEqual(actions.map(action => action.value).sort());
+  });
+
+  it('refuses an unattended rebuild without explicit approval before reading credentials or connecting', async () => {
+    const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
+    await expect(program.parseAsync(['rebuild'], { from: 'user' })).rejects.toThrow('require --yes');
+  });
+
+  it('does not open an interactive wizard when stdin is not a terminal', async () => {
+    const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
+    await expect(program.parseAsync([], { from: 'user' })).rejects.toThrow('wizard requires a terminal');
+  });
+
+  it('requires credential-free configuration inputs for unattended initialization', async () => {
+    const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
+    await expect(program.parseAsync(['init'], { from: 'user' })).rejects.toThrow('Provide --host, --public-key, and --pi-repository');
+  });
+});

@@ -1,0 +1,63 @@
+import { Command } from 'commander';
+import { confirm, intro, isCancel, select } from '@clack/prompts';
+import { join, resolve } from 'node:path';
+import { runProcess } from '../process/run-process.js';
+import { runInteractive } from '../process/run-interactive.js';
+import { createRemoteClient } from '../remote/create-remote-client.js';
+import type { RemoteResult } from '../remote/schemas.js';
+import { createWorkspaceService } from '../service/create-workspace-service.js';
+import { CancelledError } from '../errors.js';
+import { Action, actions } from './actions.js';
+import { initialize } from './initialize.js';
+import type { ActionOptions, ProgramOptions } from './types.js';
+
+export function createProgram(options: ProgramOptions): Command {
+  const program = new Command('dino')
+    .description('Manage one disposable Incus development workspace over SSH')
+    .version(options.version)
+    .option('--config <directory>', 'configuration repository', join(options.homeDirectory, '.dino'));
+
+  const execute = async (action: Action, actionOptions: ActionOptions) => {
+    const directory = resolve(program.opts<{ config: string }>().config);
+    if (!options.interactive && !actionOptions.yes && (action === Action.BOOTSTRAP || action === Action.REBUILD)) {
+      throw new Error('Destructive or host-changing actions require --yes without an interactive terminal');
+    }
+    const service = createWorkspaceService({
+      directory, homeDirectory: options.homeDirectory, environment: process.env,
+      run: runProcess, interactive: runInteractive, remote: createRemoteClient(runProcess),
+      confirm: async message => {
+        const answer = await confirm({ message, initialValue: false });
+        if (isCancel(answer)) throw new CancelledError();
+        return answer;
+      },
+      progress: message => process.stderr.write(`${message}\n`),
+    });
+    let result: RemoteResult;
+    if (action === Action.INIT) result = await initialize(directory, actionOptions, options.interactive, runProcess);
+    else if (action === Action.BOOTSTRAP) result = await service.bootstrap(actionOptions.yes ?? false);
+    else if (action === Action.REBUILD) result = await service.rebuild(actionOptions.yes ?? false);
+    else result = await service[action]();
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  };
+
+  for (const definition of actions) {
+    const command = program.command(definition.value).description(definition.description);
+    if (definition.value === Action.BOOTSTRAP || definition.value === Action.REBUILD) command.option('--yes', 'confirm the host change or irreversible deletion');
+    if (definition.value === Action.INIT) {
+      command.option('--host <destination>', 'existing SSH destination for VPS administration')
+        .option('--public-key <file>', 'existing Ed25519 public key to authorize in the workspace')
+        .option('--identity-file <file>', 'existing private key path, never uploaded')
+        .option('--pi-repository <url>', 'HTTPS URL of your Pi configuration repository');
+    }
+    command.action(async (actionOptions: ActionOptions) => execute(definition.value, actionOptions));
+  }
+
+  program.action(async () => {
+    if (!options.interactive) throw new Error('The wizard requires a terminal. Run dino --help or choose a subcommand.');
+    intro('dino: disposable development workspace');
+    const action = await select({ message: 'What would you like to do?', options: actions });
+    if (isCancel(action)) throw new CancelledError();
+    await execute(action, {});
+  });
+  return program;
+}
