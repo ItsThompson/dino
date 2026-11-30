@@ -249,6 +249,10 @@ Pin a compatible editor package in your recipe and lockfile. Reload the recipe, 
 
 Validate with the full Neovim configuration loaded. Open a Markdown file with fenced code and exercise rendering and the outline. A successful `nvim --version` or a test with `-u NONE` does not verify plugins.
 
+An editor can also have an LSP lifecycle bug within a compatible release. The Oil buffer-deletion race reports a nil `buf_state`, followed by an invalid buffer during delayed client initialization. [Neovim's upstream fix](https://github.com/neovim/neovim/pull/36519) allows detach to finish when initialization has not created change-tracking state. Backport that fix in the pinned package rather than disabling Oil cleanup or LSP support. Test Oil navigation with a deliberately delayed LSP client, not only a fully initialized one.
+
+Save your buffers and reopen Neovim after a core runtime update. Reloading configuration cannot replace Lua modules already loaded by the editor process.
+
 ### Bootstrap or preflight refuses existing resources
 
 Dino refuses foreign resources, unexpected devices, and configuration drift. This includes a resource whose name matches Dino's names but lacks its ownership marker.
