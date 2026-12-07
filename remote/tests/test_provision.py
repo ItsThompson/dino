@@ -138,6 +138,41 @@ class ProvisionTests(unittest.TestCase):
             self.assertIn("npm ci --omit=dev --ignore-scripts --no-audit --no-fund", script)
             self.assertIn(str(runtime), script)
 
+    def test_shared_pi_library_dependencies_install_from_their_own_manifest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            library = home / ".pi/agent/lib/rex-terminal"
+            library.mkdir(parents=True)
+            (library / "package.json").write_text('{"dependencies":{"zod":"4.0.0"}}')
+            account = SimpleNamespace(pw_dir=directory, pw_name="dev", pw_uid=1001)
+            completed = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+            for locked in [False, True]:
+                with self.subTest(locked=locked):
+                    if locked:
+                        (library / "package-lock.json").write_text('{}')
+                    with patch("guest_runtime.subprocess.run", return_value=completed) as execute:
+                        managed = guest_runtime.install_pi_dependencies(account)
+                    self.assertEqual(managed, [library])
+                    execute.assert_called_once()
+                    script = execute.call_args.args[0][-1]
+                    operation = "ci" if locked else "install"
+                    self.assertIn("npm " + operation + " --omit=dev --ignore-scripts --no-audit --no-fund", script)
+                    self.assertIn(str(library), script)
+
+    def test_shared_pi_library_discovery_skips_symlinked_packages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            outside = home / "outside"
+            outside.mkdir()
+            (outside / "package.json").write_text('{"dependencies":{"zod":"4.0.0"}}')
+            libraries = home / ".pi/agent/lib"
+            libraries.mkdir(parents=True)
+            (libraries / "linked").symlink_to(outside, target_is_directory=True)
+            account = SimpleNamespace(pw_dir=directory, pw_name="dev", pw_uid=1001)
+            with patch("guest_runtime.subprocess.run") as execute:
+                self.assertEqual(guest_runtime.install_pi_dependencies(account), [])
+            execute.assert_not_called()
+
     def test_install_script_bootstraps_nix_without_repository_or_profile_changes(self):
         from guest_scripts import READINESS, install_script
         script = install_script()

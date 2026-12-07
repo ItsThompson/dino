@@ -54,10 +54,10 @@ def managed_environment_keys(content):
 
 def install_pi_dependencies(account, *, root=None, path=None):
     root = Path(root) if root is not None else Path(account.pw_dir) / ".pi"
-    extensions = root / "agent/extensions"
     directories = [root, root / "agent"]
-    if extensions.is_dir():
-        directories.extend(sorted(directory for directory in extensions.iterdir() if directory.is_dir() and not directory.is_symlink()))
+    for collection in [root / "agent/extensions", root / "agent/lib"]:
+        if collection.is_dir():
+            directories.extend(sorted(directory for directory in collection.iterdir() if directory.is_dir() and not directory.is_symlink()))
     managed = []
     for directory in directories:
         manifest = directory / "package.json"

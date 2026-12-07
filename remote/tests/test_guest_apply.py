@@ -280,6 +280,44 @@ class ApplyTests(unittest.TestCase):
                 self.assertFalse(any("npm " in args[-1] for args, _ in self.calls))
                 self.assertFalse(list((self.home / ".config/dino").glob("staging-*")))
 
+    def test_shared_library_dependencies_are_staged_and_restored_after_late_failure(self):
+        payload = self.payload()
+        manifest = ".pi/agent/lib/rex-terminal/package.json"
+        original = b'{"dependencies":{"zod":"4.0.0"}}'
+        payload["configFiles"] = [upload(manifest, original)]
+        self.apply(payload)
+        modules = self.home / ".pi/agent/lib/rex-terminal/node_modules/runtime.js"
+        self.assertEqual(modules.read_text(), "installed")
+        modules.write_text("original-library-runtime")
+        payload["configFiles"] = [upload(manifest, b'{"dependencies":{"zod":"4.1.0"}}')]
+        self.fail_shell = True
+        self.before_shell_failure = lambda: self.assertEqual(modules.read_text(), "installed")
+
+        with self.assertRaisesRegex(RuntimeError, "Guest command failed"):
+            self.apply(payload)
+
+        self.assertEqual(modules.read_text(), "original-library-runtime")
+        self.assertEqual((self.home / manifest).read_bytes(), original)
+        self.assertFalse(list((self.home / ".config/dino").glob("staging-*")))
+
+    def test_shared_library_install_failure_preserves_existing_deployment(self):
+        payload = self.payload()
+        manifest = ".pi/agent/lib/rex-terminal/package.json"
+        original = b'{"dependencies":{"zod":"4.0.0"}}'
+        payload["configFiles"] = [upload(manifest, original)]
+        self.apply(payload)
+        modules = self.home / ".pi/agent/lib/rex-terminal/node_modules/runtime.js"
+        self.assertEqual(modules.read_text(), "installed")
+        payload["configFiles"] = [upload(manifest, b'{"dependencies":{"zod":"4.1.0"}}')]
+        self.fail_npm = True
+
+        with self.assertRaisesRegex(RuntimeError, "Guest command failed"):
+            self.apply(payload)
+
+        self.assertEqual(modules.read_text(), "installed")
+        self.assertEqual((self.home / manifest).read_bytes(), original)
+        self.assertFalse(list((self.home / ".config/dino").glob("staging-*")))
+
     def test_empty_dependency_replacement_restores_old_runtime_after_late_failure(self):
         payload = self.payload()
         original = b'{"dependencies":{"example":"1.0.0"}}'
