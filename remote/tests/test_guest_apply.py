@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fixtures import rebuild_request
-from test_upload_validation import upload
+from test_upload_validation import credential_upload, upload
 from guest_apply import apply
 from guest_toolbox import REQUIRED_TOOLS, Toolbox
 
@@ -38,6 +38,8 @@ class ApplyTests(unittest.TestCase):
         self.fail_build = False
         self.fail_npm = False
         self.fail_shell = False
+        self.fail_rex_enable = False
+        self.rex_boot_enabled = False
         self.before_shell_failure = None
         process_patch = patch("guest_runtime.subprocess.run", side_effect=self.run_process)
         process_patch.start()
@@ -77,6 +79,10 @@ class ApplyTests(unittest.TestCase):
                 modules = directory / "node_modules"
                 modules.mkdir()
                 (modules / "runtime.js").write_text("installed")
+        elif script == "systemctl --user enable rex.service":
+            self.rex_boot_enabled = True
+            if self.fail_rex_enable:
+                code = 1
         elif args[0] == "usermod" and self.fail_shell:
             if self.before_shell_failure is not None:
                 self.before_shell_failure()
@@ -103,7 +109,7 @@ class ApplyTests(unittest.TestCase):
             upload(".pi/agent/extensions/runtime/package.json", b'{"dependencies":{"example":"1.0.0"}}'),
             upload(".pi/agent/extensions/runtime/package-lock.json", b"{}"),
         ]
-        payload["credentials"] = {"environment": {"GH_TOKEN": "super-secret"}, "files": [upload(".pi/agent/auth.json", b"secret-token")]}
+        payload["credentials"] = {"environment": {"GH_TOKEN": "super-secret"}, "files": [credential_upload(".pi/agent/auth.json", b"secret-token")]}
         sessions = self.home / ".pi/agent/sessions"
         sessions.mkdir(parents=True)
         (sessions / "active.json").write_text("live")
@@ -129,6 +135,116 @@ class ApplyTests(unittest.TestCase):
             self.assertNotIn("secret", path.read_text())
         self.apply(payload)
         self.assertFalse((self.home / ".config/dino/backups").exists())
+
+    def test_native_tailscale_updates_managed_dropin_without_changing_running_rex(self):
+        payload = self.payload()
+        self.apply(payload)
+        dropin = self.home / ".config/systemd/user/rex.service.d/dino.conf"
+        original = dropin.read_bytes()
+        self.assertNotIn(b"ExecStart=", original)
+        self.assertNotIn(b"--tailscale", original)
+        unmanaged = dropin.with_name("tailscale.conf")
+        unmanaged.write_bytes(b"[Service]\n# Unmanaged native Rex settings\n")
+        unmanaged_original = unmanaged.read_bytes()
+        payload["config"]["rex"]["tailscale"] = True
+        payload["config"]["ssh"]["alias"] = "research-workspace"
+        self.calls.clear()
+
+        self.apply(payload)
+
+        command = b"ExecStart=\nExecStart=%h/.local/state/dino/toolbox/bin/rex server run --log-format text --tailscale --tailscale-hostname research-workspace\n"
+        self.assertEqual(dropin.read_bytes(), original + command)
+        self.assertEqual(unmanaged.read_bytes(), unmanaged_original)
+        manifest = json.loads((self.home / ".config/dino/manifest.json").read_text())
+        self.assertIn("home:.config/systemd/user/rex.service.d/dino.conf", manifest["files"])
+        self.assertNotIn("home:.config/systemd/user/rex.service.d/tailscale.conf", manifest["files"])
+        scripts = [args[-1] for args, _ in self.calls if args[0] == "/usr/sbin/runuser"]
+        self.assertIn("systemctl --user daemon-reload", scripts)
+        self.assertEqual(scripts[-1], "systemctl --user enable rex.service")
+        self.assertEqual(self.calls[-1][0][-1], "systemctl --user enable rex.service")
+        self.assertTrue(self.rex_boot_enabled)
+        for args, _ in self.calls:
+            self.assertFalse(set(shlex.split(" ".join(args))) & {"restart", "stop", "start", "on", "--now"})
+            self.assertNotIn("rex server install", " ".join(args))
+        self.assertFalse(any("--allow-anonymous" in script or "--tailscale-allow-tailnet-members" in script for script in scripts))
+        payload["config"]["rex"]["tailscale"] = False
+        self.calls.clear()
+        self.apply(payload)
+        self.assertTrue(self.rex_boot_enabled)
+        self.assertFalse(any(set(shlex.split(" ".join(args))) & {"enable", "disable"} for args, _ in self.calls))
+        self.assertEqual(dropin.read_bytes(), original)
+        self.assertEqual(unmanaged.read_bytes(), unmanaged_original)
+
+    def test_native_tailscale_change_rolls_back_dropin_and_manifest_bytes_after_late_failure(self):
+        payload = self.payload()
+        for enabled in [False, True]:
+            with self.subTest(previously_enabled=enabled):
+                payload["config"]["rex"]["tailscale"] = enabled
+                self.apply(payload)
+                dropin = self.home / ".config/systemd/user/rex.service.d/dino.conf"
+                manifest = self.home / ".config/dino/manifest.json"
+                original = dropin.read_bytes()
+                original_manifest = manifest.read_bytes()
+                payload["config"]["rex"]["tailscale"] = not enabled
+                self.fail_shell = True
+                self.calls.clear()
+                self.before_shell_failure = lambda: self.assertNotEqual(dropin.read_bytes(), original)
+                with self.assertRaisesRegex(RuntimeError, "Guest command failed"):
+                    self.apply(payload)
+                self.assertEqual(dropin.read_bytes(), original)
+                self.assertEqual(dropin.stat().st_mode & 0o777, 0o644)
+                self.assertEqual(manifest.read_bytes(), original_manifest)
+                self.assertFalse(any(args[-1] == "systemctl --user enable rex.service" for args, _ in self.calls))
+                self.assertEqual(self.calls[-1][0][-1], "systemctl --user daemon-reload")
+                self.fail_shell = False
+
+    def test_failed_boot_enable_restores_dropin_and_reloads_previous_flags_without_disabling_services(self):
+        payload = self.payload()
+        self.apply(payload)
+        dropin = self.home / ".config/systemd/user/rex.service.d/dino.conf"
+        manifest = self.home / ".config/dino/manifest.json"
+        original = dropin.read_bytes()
+        original_manifest = manifest.read_bytes()
+        payload["config"]["rex"]["tailscale"] = True
+        self.fail_rex_enable = True
+        self.calls.clear()
+
+        with self.assertRaisesRegex(RuntimeError, "Guest command failed"):
+            self.apply(payload)
+
+        self.assertTrue(self.rex_boot_enabled)
+        self.assertEqual(dropin.read_bytes(), original)
+        self.assertEqual(manifest.read_bytes(), original_manifest)
+        self.assertEqual(self.calls[-1][0][-1], "systemctl --user daemon-reload")
+        self.assertFalse(any(set(shlex.split(" ".join(args))) & {"disable", "start", "stop", "restart", "--now"} for args, _ in self.calls))
+        self.assertFalse(any("rex.socket" in " ".join(args) for args, _ in self.calls))
+
+    def test_native_tailscale_refuses_server_edits_to_managed_dropin_before_build(self):
+        payload = self.payload()
+        self.apply(payload)
+        dropin = self.home / ".config/systemd/user/rex.service.d/dino.conf"
+        edited = dropin.read_bytes() + b"# server edit\n"
+        dropin.write_bytes(edited)
+        payload["config"]["rex"]["tailscale"] = True
+        self.calls.clear()
+        with self.assertRaisesRegex(ValueError, "Server edits.*rex.service.d/dino.conf"):
+            self.apply(payload)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(dropin.read_bytes(), edited)
+
+    def test_native_tailscale_rebuild_installs_rex_without_unsupported_server_flags(self):
+        payload = rebuild_request()
+        payload["config"]["rex"]["tailscale"] = True
+        self.apply(payload)
+        scripts = [args[-1] for args, _ in self.calls if args[0] == "/usr/sbin/runuser"]
+        self.assertIn("set -eu; rex terminfo setup; rex server install", scripts)
+        self.assertIn("systemctl --user daemon-reload", scripts)
+        self.assertEqual(scripts[-1], "systemctl --user enable rex.service")
+        for script in scripts:
+            self.assertNotIn("--tailscale", script)
+            self.assertFalse(set(shlex.split(script)) & {"restart", "stop", "start", "on", "--now"})
+        dropin = self.home / ".config/systemd/user/rex.service.d/dino.conf"
+        self.assertIn("--tailscale-hostname dino-workspace", dropin.read_text())
 
     def test_build_or_npm_stage_failure_keeps_original_state_and_allows_retry(self):
         payload = self.payload()
@@ -219,11 +335,11 @@ class ApplyTests(unittest.TestCase):
     def test_failed_dependency_restore_keeps_private_original_backup_and_reports_recovery_path(self):
         payload = self.payload()
         payload["configFiles"] = [upload(".pi/agent/package.json", b'{"dependencies":{"example":"1.0.0"}}')]
-        payload["credentials"] = {"environment": {"GH_TOKEN": "original-secret"}, "files": [upload(".pi/agent/auth.json", b"original-auth-secret")]}
+        payload["credentials"] = {"environment": {"GH_TOKEN": "original-secret"}, "files": [credential_upload(".pi/agent/auth.json", b"original-auth-secret")]}
         self.apply(payload)
         modules = self.home / ".pi/agent/node_modules"
         (modules / "runtime.js").write_text("only-original-copy")
-        payload["credentials"] = {"environment": {"GH_TOKEN": "replacement-secret"}, "files": [upload(".pi/agent/auth.json", b"replacement-auth-secret")]}
+        payload["credentials"] = {"environment": {"GH_TOKEN": "replacement-secret"}, "files": [credential_upload(".pi/agent/auth.json", b"replacement-auth-secret")]}
         rename = os.rename
         failures = []
         def fail_switch_and_restore(source, destination, **options):

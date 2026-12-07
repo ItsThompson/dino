@@ -4,7 +4,8 @@ from pathlib import Path
 from common import DinoError
 
 GUEST_MODULES = (
-    "common", "upload_validation", "validation", "guest_scripts", "guest_fs", "guest_manifest",
+    "common", "upload_validation", "resolved_config", "validation", "guest_scripts", "guest_fs", "guest_manifest",
+    "runtime_assets", "guest_docker",
     "guest_transaction", "guest_runtime", "guest_dependencies", "guest_toolbox", "guest_shims", "guest_apply", "guest",
 )
 

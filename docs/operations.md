@@ -1,14 +1,16 @@
 # Operations
 
-Examples use the administrative SSH alias `dino`, workspace alias `dino-workspace`, instance `workspace`, and guest user `dev`. Substitute your configured names where they differ.
+Examples use target `vps`, administrative SSH alias `dino`, workspace alias `dino-workspace`, instance `workspace`, and guest user `dev`. Substitute your configured names where they differ. WSL and mobile examples use target `gaming-pc` and workspace alias `gaming-pc-workspace`.
+
+Every workspace command requires an explicit target or an interactive selection. There is no remembered or implicit default target. `dino migrate` changes only local state and needs no target.
 
 Run `dino` to open the wizard. Use `dino --help` and `dino COMMAND --help` for the current command options.
 
 ## Inspect the workspace
 
 ```sh
-dino status
-dino repos
+dino --target vps status
+dino --target vps repos
 ```
 
 `status` returns host and workspace metrics as JSON. Sizes use bytes. It reports the filesystem that holds Incus storage separately from the host root filesystem.
@@ -20,15 +22,15 @@ A `null` workspace means that Incus, its managed project, or the configured inst
 For a readiness check:
 
 ```sh
-dino doctor
+dino --target vps doctor
 ```
 
-Doctor checks local configuration sources, credential sources, managed Incus resources, host capacity, and guest readiness. Missing, stopped, or incompletely provisioned workspaces fail the check.
+Doctor checks local sources, credentials, Incus policy, host capacity, AppArmor, effective resource limits, tools, Rex, SSH, and Docker. GPU targets also require direct and Docker GPU detection. Native Rex Tailscale targets require persistent Rex service enablement and an enrolled HTTPS endpoint. Missing, stopped, or incompletely provisioned workspaces fail the check.
 
 ## Work through Rex or SSH
 
 ```sh
-dino connect
+dino --target vps connect
 ```
 
 This checks Rex over the saved SSH connection and registers the workspace as a Rex host. It does not automatically select a session in the app.
@@ -38,12 +40,41 @@ If the GUI does not share the saved CLI host, choose **Add Remote Host** in Rex 
 For a direct shell:
 
 ```sh
-dino shell
+dino --target vps shell
 ```
 
 The workspace user has sudo inside the container. Your administrative `ssh dino` connection still reaches the VPS itself.
 
-**Use a Rex session for programs that must survive a client disconnect.** A shell opened through `dino shell` is an ordinary SSH session.
+**Use a Rex session for programs that must survive a client disconnect.** A shell opened through `dino --target vps shell` is an ordinary SSH session.
+
+### Native Rex access from mobile
+
+An SSH connection through the host's Tailscale address is not a native Rex endpoint. Mobile clients cannot use your Mac's `ProxyJump` configuration.
+
+Set `rex: { "tailscale": true }` on the selected recipe target, then reload it:
+
+```sh
+dino --target gaming-pc reload
+```
+
+Dino installs persistent Rex startup flags and enables the user service for boot. Socket activation alone cannot receive a native Tailscale connection. Reload does not restart Rex or enroll a node.
+
+For an existing running server, enable native access manually inside that workspace:
+
+```sh
+rex server tailscale on --hostname gaming-pc-workspace
+rex server status
+```
+
+Complete the sign-in URL that Rex reports. Once HTTPS is available, retrieve the endpoint:
+
+```sh
+rex server tailscale pair --json
+```
+
+Connect Tailscale on your mobile device and add that HTTPS URL in Rex. Access remains restricted to the owner's Tailscale account; Dino does not enable anonymous or whole-tailnet access.
+
+A rebuild deletes the node's enrollment state. SSH becomes available before enrollment, but doctor requires enrollment and HTTPS readiness afterward. Re-enroll the new node and retrieve its current endpoint. Dino does not copy auth keys or node identity between targets.
 
 ### Forward a development port
 
@@ -65,7 +96,7 @@ This forwards a web service to your local browser. It does not display a graphic
 
 ## Rebuild the workspace
 
-**Rebuild destroys all state inside the previous workspace, including uncommitted code, databases, credentials, history, and running sessions.** Dino keeps no automatic backup or rollback.
+**Rebuild destroys all state inside the selected workspace, including uncommitted code, datasets, checkpoints, Docker images and volumes, databases, credentials, history, and running sessions.** Dino keeps no automatic backup or rollback.
 
 1. Save and push work that you want to retain.
 2. Review the recipe in your local configuration repository.
@@ -73,14 +104,16 @@ This forwards a web service to your local browser. It does not display a graphic
 4. Run the rebuild.
 
 ```sh
-dino rebuild
+dino --target vps rebuild
 ```
 
 Dino validates local inputs before asking for deletion approval. It then verifies host capacity and managed resources again during the remote operation.
 
-The replacement installs the toolbox, copies local Pi configuration and mapped dotfiles, supplies credentials, and starts Rex. Dino retrieves the new SSH host key through Incus and checks the resulting Rex connection.
+The replacement installs the toolbox and Docker, copies local Pi configuration and mapped dotfiles, supplies credentials, and starts Rex. Dino retrieves the new SSH host key through Incus and checks the resulting Rex connection.
 
 Rebuilding reads uncommitted local configuration. It does not pull your configuration repository or trigger GitHub Actions.
+
+A recognized older Dino policy requires an explicit rebuild for Docker support. Reload, status, doctor, and local migration do not upgrade it. Arbitrary policy drift remains an error.
 
 ### What persists
 
@@ -89,15 +122,37 @@ Rebuilding reads uncommitted local configuration. It does not pull your configur
 | Code, project dependencies, databases, and shell history in the guest | Deleted |
 | Guest credentials and runtime changes | Deleted; declared credentials are supplied again from local sources |
 | Local configuration repository and original local credentials | Retained |
-| VPS operating system and Dino's Incus project, pool, network, and profile | Retained |
+| Host operating system and Dino's Incus project, pool, network, and profile | Retained; a recognized older policy upgrades only during an explicit rebuild |
+| Other targets and their running workspaces | Unchanged |
 | Cached base images on the host | May be reused; these are not backups of your configured workspace |
 
 Pi configuration comes from your current local source each time. Nix package inputs remain locked unless you explicitly update them.
 
+## Docker and GPU checks
+
+Docker runs inside the unprivileged Incus workspace. Its images and volumes live on the disposable guest root filesystem. The default runtime remains `runc`; the workspace does not receive a host Docker socket.
+
+On a WSL NVIDIA target, check detection directly:
+
+```sh
+ssh gaming-pc-workspace nvidia-smi -L
+dino --target gaming-pc doctor
+```
+
+For your own compatible CUDA image, set `CUDA_IMAGE` inside the workspace and use the explicit NVIDIA runtime:
+
+```sh
+docker run --rm --runtime=nvidia --gpus all "$CUDA_IMAGE" nvidia-smi -L
+```
+
+Doctor uses pinned diagnostic images installed during rebuild. It checks GPU detection, not CUDA computation, training correctness, or performance. Do not disable AppArmor, cgroups, or container isolation to bypass a failed check.
+
+If native Rex is enabled, test its HTTPS endpoint first after a WSL restart. Do this before SSH or doctor so that a local Rex request cannot hide a boot startup failure. Then check SSH and doctor.
+
 ## Reload configuration
 
 ```sh
-dino reload
+dino --target vps reload
 ```
 
 Reload applies your current local toolbox, mapped dotfiles, Pi configuration, and declared credentials to the existing workspace. It does not recreate the container or delete project code, databases, history, or running sessions. It does not require clean Git status, a commit, or a push.
@@ -113,7 +168,7 @@ On the first reload of an older workspace, Dino also protects existing files tha
 **Review reported conflicts before forcing replacement.** Force backs up conflicting ordinary configuration before applying local contents:
 
 ```sh
-dino reload --force
+dino --target vps reload --force
 ```
 
 If a previously managed file disappears from the selected local inputs, reload removes its deployed copy. It leaves unrelated files and session directories untouched. The same conflict protection applies to deletions. Pi dependency directories are staged and replaced separately from ordinary files.
@@ -137,7 +192,7 @@ A failed reload is an error, not a successful deployment. Review its reported st
 Run the health check after reload:
 
 ```sh
-dino doctor
+dino --target vps doctor
 ```
 
 Open a new SSH connection to check the login shell, Git identity, and tool paths:
@@ -151,35 +206,35 @@ The shell path is `/usr/local/bin/dino-zsh`. Git uses the identity from your map
 Run reload again without changing local sources to check repeatability:
 
 ```sh
-dino reload
+dino --target vps reload
 ```
 
 An unchanged deployment reports `changedFiles: 0` and `backup: null`. First-launch Neovim downloads still occur when you start Neovim; health checks do not install its plugins or Mason tools.
 
 ## Update packages
 
-`dino update` requires an existing ready, running workspace with Nix installed. It cannot prepare the first workspace.
+`dino --target vps update` requires an existing ready, running workspace with Nix installed. It cannot prepare the first workspace.
 
 Commit your initial configuration before relying on Git to review changes. Without a Git baseline, compare the updated lockfile against the backup path that Dino reports.
 
 ```sh
-dino update
+dino --target vps update
 git -C "$HOME/.dino" diff -- workspace/flake.lock
 ```
 
 Dino stages your Nix files in a temporary guest directory and updates the lock there. It saves the new lockfile locally and creates a backup under `~/.dino/.state/`.
 
-The running toolbox is unchanged. Dino also refuses to replace local configuration that changed while the update ran.
+The running toolbox on every target is unchanged. The lockfile is shared: later reloads or rebuilds of other targets use its new pins. Dino refuses to replace local configuration that changed while the update ran.
 
 Apply the reviewed lockfile without replacing the workspace:
 
 ```sh
-dino reload
+dino --target vps reload
 ```
 
 Changing the package selection in `workspace/flake.nix` does not necessarily require a lock update. Change the list, then reload using the existing pinned package set.
 
-Rex's separately pinned download in `workspace/rex.nix` needs its own intentional URL/checksum change. `dino update` updates flake inputs, not that derivation's embedded version.
+Rex's separately pinned download in `workspace/rex.nix` needs its own intentional URL/checksum change. `dino --target vps update` updates flake inputs, not that derivation's embedded version.
 
 ## Run without prompts
 
@@ -188,13 +243,13 @@ The wizard requires a terminal. Bootstrap and rebuild require explicit approval 
 **`--yes` authorizes host changes or irreversible deletion without a prompt.** Use it only after checking the target configuration.
 
 ```sh
-dino bootstrap --yes
+dino --target vps bootstrap --yes
 ```
 
 For a later unattended rebuild:
 
 ```sh
-dino rebuild --yes
+dino --target vps rebuild --yes
 ```
 
 Do not put credential values in command-line arguments. Use the configured sources instead.
@@ -205,8 +260,8 @@ Do not put credential values in command-line arguments. Use the configured sourc
 
 ```sh
 ssh -o BatchMode=yes dino true
-dino status
-dino doctor
+dino --target vps status
+dino --target vps doctor
 ```
 
 Doctor needs the configured local sources and credentials. If those fail first, use `status` to inspect the VPS independently.
@@ -217,7 +272,7 @@ Check that your administrative alias works without a password prompt. Confirm th
 
 The workspace connection uses `ProxyJump` through the VPS. Check the VPS SSH policy if TCP forwarding is disabled.
 
-After a successful rebuild, Dino keeps generated SSH configuration and the pinned workspace host key under `~/.dino/.state/`. It adds an `Include` to `~/.ssh/config` and backs up an existing regular configuration as `~/.ssh/config.dino-backup` if that backup does not already exist.
+After a successful rebuild, Dino keeps each target's generated SSH configuration, identity metadata, and pinned host key under `~/.dino/.state/targets/`. A per-target include selects one complete, immutable connection generation. It adds an `Include` to `~/.ssh/config` and backs up an existing regular configuration as `~/.ssh/config.dino-backup` if that backup does not already exist.
 
 Dino refuses conflicting aliases and symlinks where it needs to replace SSH configuration. Follow the error's manual `Include` instruction for a symlinked configuration. Keep the administrative alias distinct from the workspace alias.
 
@@ -303,12 +358,12 @@ Some subprocess failures intentionally omit raw output to avoid exposing credent
 
 ## Verify a first deployment
 
-Local tests do not run a real infrastructure deployment. On the target VPS, verify:
+Local tests do not run a real infrastructure deployment. On each selected host, verify:
 
 1. Bootstrap creates only the intended managed resources.
 2. Rebuild completes and reports `ready: true` after the Rex connection check.
-3. `dino doctor` passes.
-4. `dino shell` reaches the guest account with sudo available inside the container.
+3. `dino --target vps doctor` passes.
+4. `dino --target vps shell` reaches the guest account with sudo available inside the container.
 5. A Rex session stays available after disconnecting and reconnecting the client.
 6. A forwarded development port reaches the intended guest service.
 7. Reload applies changed configuration and credentials without ending an existing session.
@@ -317,9 +372,9 @@ Local tests do not run a real infrastructure deployment. On the target VPS, veri
 
 ## Scope and security limits
 
-Dino manages one unprivileged Ubuntu container per VPS. It does not reinstall the host, provide a graphical desktop, manage virtual machines, or configure Docker nesting.
+Dino manages one unprivileged Ubuntu container per host with nested Docker, an isolated UID map, and enforced AppArmor. It does not reinstall the host, provide a graphical desktop, or manage virtual machines. GPU access adds only the validated WSL device and read-only libraries.
 
-The container shares the VPS kernel. Its sudo-capable processes can read supplied credentials and perform any external actions those credentials permit. Pi policy and credential scope remain your responsibility.
+The container shares the host kernel. Its sudo-capable processes can read supplied credentials and perform any external actions those credentials permit. Pi policy and credential scope remain your responsibility.
 
 The Btrfs root quota is not an adversarially strict storage boundary. The dedicated loop pool limits its outer size, but sparse allocation does not reserve physical capacity. See [resource limits](configuration.md#resource-limits).
 

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { hasPathOverlap, relativeDestination } from './destination-schema.js';
+import { sshHostname } from './ssh-hostname.js';
 
 const connectionText = z.string().min(1).regex(/^[^\x00-\x1f\x7f]+$/, 'Control characters are not allowed');
 const localPath = connectionText.refine((value) => !value.startsWith('~') || value === '~' || value.startsWith('~/'), 'Use ~ only for the current home directory');
@@ -20,8 +21,22 @@ export const SourceSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('github'), hostname: connectionText.regex(/^[A-Za-z0-9][A-Za-z0-9.-]*$/, 'Invalid GitHub hostname') }),
 ]);
 
+export enum GpuCapability {
+  NONE = 'none',
+  WSL_NVIDIA = 'wsl-nvidia',
+}
+
+export const TargetNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, 'Invalid target name')
+  .refine(name => !['default', 'all', 'none', 'targets', 'constructor', 'prototype'].includes(name), 'Reserved target name');
+
+export const RexSchema = z.strictObject({ tailscale: z.boolean() }).default({ tailscale: false });
+export const RexHostnameSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/, 'Rex Tailscale requires a lowercase DNS label of at most 63 characters');
+
 export const ConfigSchema = z.strictObject({
-  version: z.literal(1),
+  version: z.literal(2),
+  target: TargetNameSchema,
+  gpu: z.enum(GpuCapability),
+  rex: RexSchema,
   host: sshName,
   instance: z.string().regex(/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/).refine(name => !['default', 'dino'].includes(name), 'Reserved instance name').default('workspace'),
   user: z.string().regex(/^[a-z_][a-z0-9_-]*$/).max(31).refine(user => !['root', 'ubuntu', 'nobody', 'daemon', 'incus', 'www-data'].includes(user), 'Reserved workspace user').default('dev'),
@@ -68,6 +83,9 @@ export const ConfigSchema = z.strictObject({
     }
   }).prefault({}),
 }).superRefine((config, context) => {
+  if (config.rex.tailscale && !RexHostnameSchema.safeParse(config.ssh.alias).success) {
+    context.addIssue({ code: 'custom', message: 'Rex Tailscale requires a lowercase DNS label of at most 63 characters', path: ['ssh', 'alias'] });
+  }
   const destinations = ['.pi/agent'];
   for (const [index, file] of config.files.entries()) {
     if (destinations.some(destination => hasPathOverlap(destination, file.destination))) {
@@ -78,7 +96,7 @@ export const ConfigSchema = z.strictObject({
     }
     destinations.push(file.destination);
   }
-}).refine((config) => config.ssh.alias.toLowerCase() !== config.host.toLowerCase(), {
+}).refine((config) => config.ssh.alias.toLowerCase() !== sshHostname(config.host), {
   message: 'Workspace SSH alias must differ from the host alias',
   path: ['ssh', 'alias'],
 });
@@ -86,6 +104,7 @@ export const ConfigSchema = z.strictObject({
 export type Config = z.infer<typeof ConfigSchema>;
 export type Source = z.infer<typeof SourceSchema>;
 export interface InitializeOptions {
+  target: string;
   host: string;
   publicKey: string;
   identityFile: string;

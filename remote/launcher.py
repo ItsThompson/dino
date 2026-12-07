@@ -10,7 +10,9 @@ MODULES = frozenset({
     "host.py", "inspect_workspace.py", "provision.py", "update_lock.py", "validation.py",
     "upload_validation.py", "reload_workspace.py", "guest_bundle.py", "guest_fs.py",
     "guest_manifest.py", "guest_transaction.py", "guest_runtime.py", "guest_dependencies.py",
-    "guest_toolbox.py", "guest_shims.py", "guest_apply.py",
+    "guest_toolbox.py", "guest_shims.py", "guest_apply.py", "resolved_config.py",
+    "host_policy.py", "gpu_capability.py", "runtime_assets.py", "guest_docker.py", "workspace_readiness.py",
+    "host_prerequisites.py", "host_packages.py", "host_boot.py",
 })
 
 

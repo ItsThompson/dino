@@ -29,7 +29,7 @@ const validator = [
 async function reloadRequest() {
   const fixture = await createWorkspaceFixture();
   directories.push(fixture.home);
-  const config = await loadConfig(fixture.directory);
+  const config = await loadConfig(fixture.directory, 'vps');
   config.files = [
     { source: '../gitconfig', destination: '.gitconfig', exclude: [] },
     { source: '../example', destination: '.config/example', exclude: [] },
@@ -78,7 +78,7 @@ describe('reload upload protocol', () => {
     const executable = Buffer.from([0, 255, 128, 10]);
     await writeFile(join(source, 'executable'), executable, { mode: 0o755 });
     await writeFile(join(source, '.env'), 'DO_NOT_UPLOAD=test-only-secret\n');
-    const config = await loadConfig(fixture.directory);
+    const config = await loadConfig(fixture.directory, 'vps');
     config.files = [{ source: '../shared', destination: '.config/shared', exclude: [] }];
     const configFiles = await collectConfigFiles(config, fixture.directory, fixture.home);
     expect(configFiles.filter(file => file.destination.startsWith('.config/shared/'))).toEqual([

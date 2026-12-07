@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createWorkspaceService } from '../src/service/create-workspace-service.js';
 import { RemoteOperation, type RemoteRequest } from '../src/remote/schemas.js';
 import { createWorkspaceFixture } from './helpers/create-workspace-fixture.js';
+import { readPublishedConnection } from './helpers/read-published-connection.js';
 
 const directories: string[] = [];
 afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
@@ -12,7 +13,7 @@ describe('workspace rebuild', () => {
   it('fails doctor when the remote workspace is absent or not ready', async () => {
     const fixture = await createWorkspaceFixture();
     directories.push(fixture.home);
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: { LOCAL_TOKEN: 'existing-token' },
       run: async () => ({ stdout: '', stderr: '' }), interactive: async () => {},
       remote: async () => ({ workspace: null, checks: [{ name: 'workspace', ok: false, detail: 'workspace absent' }] }),
@@ -25,7 +26,7 @@ describe('workspace rebuild', () => {
     const fixture = await createWorkspaceFixture();
     directories.push(fixture.home);
     const calls: RemoteRequest[] = [];
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: {},
       run: async () => { throw new Error('credentials must not be read for status'); }, interactive: async () => {},
       remote: async request => { calls.push(request); return { workspace: null }; },
@@ -39,7 +40,7 @@ describe('workspace rebuild', () => {
     const fixture = await createWorkspaceFixture();
     directories.push(fixture.home);
     const calls: RemoteRequest[] = [];
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: {},
       run: async () => ({ stdout: '', stderr: '' }), interactive: async () => {},
       remote: async request => { calls.push(request); return {}; },
@@ -54,7 +55,7 @@ describe('workspace rebuild', () => {
     directories.push(fixture.home);
     await rm(join(fixture.home, '.pi/agent'), { recursive: true });
     const calls: RemoteRequest[] = [];
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: { LOCAL_TOKEN: 'existing-token' },
       run: async () => ({ stdout: '', stderr: '' }),
       interactive: async () => {},
@@ -69,16 +70,18 @@ describe('workspace rebuild', () => {
     const fixture = await createWorkspaceFixture();
     directories.push(fixture.home);
     const calls: RemoteRequest[] = [];
-    const service = createWorkspaceService({
+    const confirmations: string[] = [];
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: { LOCAL_TOKEN: 'local-existing-token' },
       run: async () => ({ stdout: '', stderr: '' }), interactive: async () => {},
       remote: async request => { calls.push(request); return { ready: true }; },
-      confirm: async () => false, progress: () => {},
+      confirm: async message => { confirmations.push(message); return false; }, progress: () => {},
     });
     await expect(service.rebuild(false)).rejects.toThrow('Canceled');
+    expect(confirmations).toEqual(['Continue with rebuilding target vps (dino/workspace)?']);
     expect(calls.map(call => call.operation)).toEqual([RemoteOperation.PREFLIGHT]);
     expect(calls[0]?.credentials).toBeUndefined();
-    await expect(access(join(fixture.directory, '.state'))).rejects.toThrow();
+    await expect(access(join(fixture.directory, '.state/targets'))).rejects.toThrow();
   });
 
   it('reuses credentials, preserves local changes, and reports ready only after Rex answers', async () => {
@@ -87,7 +90,7 @@ describe('workspace rebuild', () => {
     const calls: RemoteRequest[] = [];
     const processes: string[][] = [];
     const progress: string[] = [];
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: { LOCAL_TOKEN: 'local-existing-token' },
       run: async request => { processes.push([request.command, ...request.args]); return { stdout: '{}', stderr: '' }; },
       interactive: async () => {},
@@ -111,7 +114,7 @@ describe('workspace rebuild', () => {
       ['rex', '-S', 'ssh://dino-workspace', 'ls', '--json'],
     ]);
     expect(progress.join('\n')).not.toContain('local-existing-token');
-    expect(await readFile(join(fixture.directory, '.state', 'connection.json'), 'utf8')).not.toContain('local-existing-token');
+    expect(JSON.stringify((await readPublishedConnection(fixture.directory, 'vps')).metadata)).not.toContain('local-existing-token');
     expect(await readFile(join(fixture.directory, 'dino.json'), 'utf8')).not.toContain('local-existing-token');
   });
 
@@ -119,7 +122,7 @@ describe('workspace rebuild', () => {
     const fixture = await createWorkspaceFixture();
     directories.push(fixture.home);
     const calls: RemoteRequest[] = [];
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: {},
       run: async () => ({ stdout: '', stderr: '' }), interactive: async () => {},
       remote: async request => { calls.push(request); return { ready: true }; },

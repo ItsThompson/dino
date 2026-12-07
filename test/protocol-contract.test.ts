@@ -28,6 +28,29 @@ const validateScript = [
 describe('local and remote configuration contract', () => {
   it.each([
     { override: {}, accepted: true },
+    { override: { rex: { tailscale: true } }, accepted: true },
+    { override: { rex: { tailscale: false } }, accepted: true },
+    { override: { rex: {} }, accepted: false },
+    { override: { rex: null }, accepted: false },
+    { override: { rex: { tailscale: 'true' } }, accepted: false },
+    { override: { rex: { tailscale: 1 } }, accepted: false },
+    { override: { rex: { tailscale: null } }, accepted: false },
+    { override: { rex: { tailscale: true, hostname: 'other' } }, accepted: false },
+    { override: { rex: { tailscale: false, flags: [] } }, accepted: false },
+    ...['Workspace', 'work_space', 'work.space', 'workspace-', 'w'.repeat(64), 'w', 'workspace-123', 'w'.repeat(63)].flatMap(alias => [
+      { override: { rex: { tailscale: true }, ssh: { alias, publicKey: '~/key.pub', identityFile: '~/key' } }, accepted: ['w', 'workspace-123', 'w'.repeat(63)].includes(alias) },
+      { override: { rex: { tailscale: false }, ssh: { alias, publicKey: '~/key.pub', identityFile: '~/key' } }, accepted: true },
+    ]),
+    { override: { gpu: 'wsl-nvidia', target: 'gaming-pc' }, accepted: true },
+    { override: { gpu: 'nvidia' }, accepted: false },
+    { override: { target: '../escape' }, accepted: false },
+    { override: { target: 'Vps' }, accepted: false },
+    { override: { target: 'all' }, accepted: false },
+    { override: { devices: { gpu: '/dev/dxg' } }, accepted: false },
+    { override: { targets: {} }, accepted: false },
+    { override: { version: 1 }, accepted: false },
+    { override: { host: 'root@dino-workspace' }, accepted: false },
+    { override: { host: 'root@DINO-WORKSPACE' }, accepted: false },
     { override: { instance: 'project-two', user: 'builder' }, accepted: true },
     { override: { image: 'images:ubuntu/22.04' }, accepted: false },
     { override: { instance: 'dino' }, accepted: false },
@@ -45,7 +68,7 @@ describe('local and remote configuration contract', () => {
   ])('agrees on complete requests: %j', async ({ override, accepted }) => {
     const fixture = await createWorkspaceFixture();
     directories.push(fixture.home);
-    const config = { ...await loadConfig(fixture.directory), ...override };
+    const config = { ...await loadConfig(fixture.directory, 'vps'), ...override };
     expect(ConfigSchema.safeParse(config).success).toBe(accepted);
     const environment = Object.fromEntries(Object.keys(config.credentials.environment).map(name => [name, 'test-value']));
     const result = await runProcess({
@@ -55,7 +78,7 @@ describe('local and remote configuration contract', () => {
         operation: 'rebuild', config, credentials: { environment, files: [] },
         authorizedKey: (await readFile(join(fixture.home, '.ssh', 'key.pub'), 'utf8')).trim(),
         nixFiles: await collectNixFiles(fixture.directory),
-        configFiles: await collectConfigFiles(await loadConfig(fixture.directory), fixture.directory, fixture.home),
+        configFiles: await collectConfigFiles(await loadConfig(fixture.directory, 'vps'), fixture.directory, fixture.home),
       }),
     });
     expect(result.stdout.trim()).toBe(accepted ? 'accepted' : 'rejected');
@@ -65,6 +88,6 @@ describe('local and remote configuration contract', () => {
     const fixture = await createWorkspaceFixture();
     directories.push(fixture.home);
     await writeFile(join(fixture.home, '.ssh', 'key.pub'), 'ssh-ed25519 YQ==');
-    await expect(readAuthorizedKey(await loadConfig(fixture.directory), fixture.home)).rejects.toThrow('invalid Ed25519 key data');
+    await expect(readAuthorizedKey(await loadConfig(fixture.directory, 'vps'), fixture.home)).rejects.toThrow('invalid Ed25519 key data');
   });
 });

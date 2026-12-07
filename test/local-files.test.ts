@@ -16,7 +16,7 @@ async function fixture() {
   await mkdir(directory);
   await mkdir(join(home, '.pi/agent'), { recursive: true });
   const config = ConfigSchema.parse({
-    version: 1, host: 'vps', ssh: { publicKey: '~/key.pub', identityFile: '~/key' }, pi: { source: '~/.pi/agent' },
+    version: 2, target: 'vps', gpu: 'none', host: 'vps', ssh: { publicKey: '~/key.pub', identityFile: '~/key' }, pi: { source: '~/.pi/agent' },
   });
   return { home, directory, config };
 }

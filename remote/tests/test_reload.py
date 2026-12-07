@@ -14,6 +14,7 @@ from fake_incus import FakeRunner
 import controller
 import host
 from guest_bundle import guest_source
+import test_health
 
 
 class ReloadTests(unittest.TestCase):
@@ -21,7 +22,13 @@ class ReloadTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.lock = partial(host.host_lock, directory=Path(temporary.name), owner_uid=os.getuid())
-        for context in [patch("controller.host_lock", new=self.lock), patch("os.geteuid", return_value=0)]:
+        read_text = Path.read_text
+        def host_file(path, *args, **kwargs):
+            if str(path).startswith(("/proc/", "/sys/")):
+                return test_health.HealthTests().read_host_file(path)
+            return read_text(path, *args, **kwargs)
+        for context in [patch("controller.host_lock", new=self.lock), patch("os.geteuid", return_value=0),
+                        patch("pathlib.Path.read_text", autospec=True, side_effect=host_file)]:
             context.start()
             self.addCleanup(context.stop)
 

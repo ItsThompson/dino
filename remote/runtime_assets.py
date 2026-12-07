@@ -1,0 +1,6 @@
+GPU_IMAGE = "nvidia/cuda@sha256:133c78a0575303be34164d0b90137a042172bdf60696af01a3c424ab402d86e2"
+DOCKER_IMAGE = "ubuntu:24.04"
+TOOLKIT_VERSION = "1.20.2-1"
+NVIDIA_KEY_FINGERPRINT = "C95B321B61E88C1809C4F759DDCAE044F796ECB0"
+NVIDIA_REPOSITORY = "https://nvidia.github.io/libnvidia-container/stable/deb/amd64"
+NVIDIA_KEY_URL = "https://nvidia.github.io/libnvidia-container/gpgkey"

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 PROJECT = "dino"
 NETWORK = "dino0"
+NIC = "eth0"
 POOL = "dino"
 PROFILE = "dino"
 OWNER = "dino-v1"

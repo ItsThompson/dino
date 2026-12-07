@@ -25,7 +25,7 @@ export function createRemoteClient(run: ProcessRunner, assetsDirectory = fileURL
     const remoteCommand = `if [ "$(id -u)" -eq 0 ]; then exec ${invocation}; else exec sudo -n ${invocation}; fi`;
     const result = await run({
       command: 'ssh',
-      args: ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '--', request.config.host, remoteCommand],
+      args: ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no', '--', request.config.host, remoteCommand],
       input: JSON.stringify({ modules, request }),
       secrets,
       timeoutMs: 30 * 60 * 1_000,

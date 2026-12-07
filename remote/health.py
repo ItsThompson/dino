@@ -3,12 +3,13 @@ import shutil
 from pathlib import Path
 
 from common import DinoError, GIB
-from guest_scripts import readiness_probe
 from host import preflight
+from host_prerequisites import check_host, windows_free_bytes
 from inspect_workspace import host_metrics, inspect
+from workspace_readiness import runtime_checks, user_probe
 
 
-def require_capacity(incus, config, *, creating_pool=False):
+def require_capacity(incus, config, *, creating_pool=False, wsl=False):
     metrics = host_metrics()
     limits = config["limits"]
     if metrics["memoryTotalBytes"] < limits["memoryGiB"] * GIB + 512 * 1024 ** 2:
@@ -20,8 +21,11 @@ def require_capacity(incus, config, *, creating_pool=False):
         raise DinoError("Host cgroup v2 CPU and memory controllers required")
     if metrics["diskAvailableBytes"] < 2 * GIB:
         raise DinoError("Insufficient disk space on the host root filesystem")
-    if creating_pool and metrics["incusDiskAvailableBytes"] < (limits["poolGiB"] + 2) * GIB:
+    required = (limits["poolGiB"] + 2) * GIB if creating_pool else 2 * GIB
+    if creating_pool and metrics["incusDiskAvailableBytes"] < required:
         raise DinoError("Insufficient disk space on the Incus filesystem for loop pool")
+    if wsl and windows_free_bytes(incus.runner) < required:
+        raise DinoError("Insufficient Windows physical disk space for the WSL workspace")
 
 
 def doctor(incus, config):
@@ -29,35 +33,42 @@ def doctor(incus, config):
     result = {"host": host_metrics(), "workspace": None}
     installed = bool(shutil.which("incus"))
     checks.append({"name": "incus", "ok": installed, "detail": "installed" if installed else "bootstrap required"})
+    policy_ready = False
     if installed:
         try:
             result = inspect(incus, config["instance"])
-            preflight(incus, config)
-            checks.append({"name": "isolation", "ok": True, "detail": "managed resources and quotas match"})
+            state = preflight(incus, config, allow_previous=True)
+            policy_ready = state["policy"] == "current"
+            detail = "managed resources and quotas match" if policy_ready else "recognized previous Dino policy; explicit rebuild required for Docker support"
+            checks.append({"name": "isolation", "ok": policy_ready, "detail": detail})
         except DinoError as error:
             checks.append({"name": "isolation", "ok": False, "detail": str(error)})
+    prerequisites = None
     try:
-        require_capacity(incus, config)
-        checks.append({"name": "capacity", "ok": True, "detail": "CPU, RAM, and cgroup v2 available"})
-    except (DinoError, OSError):
-        checks.append({"name": "capacity", "ok": False, "detail": "host capacity or cgroup v2 insufficient"})
+        prerequisites = check_host(incus.runner, config)
+        checks.append({"name": "host-capabilities", "ok": True, "detail": "systemd, Btrfs, AppArmor enforcement, cgroups, and supported Incus available"})
+    except (DinoError, OSError) as error:
+        checks.append({"name": "host-capabilities", "ok": False, "detail": str(error)})
+    try:
+        require_capacity(incus, config, wsl=bool(prerequisites and prerequisites["wsl"]) or config["gpu"] == "wsl-nvidia")
+        checks.append({"name": "capacity", "ok": True, "detail": "CPU, RAM, filesystem space, and physical backing capacity available"})
+    except (DinoError, OSError) as error:
+        checks.append({"name": "capacity", "ok": False, "detail": str(error)})
     workspace = result["workspace"]
-    if workspace is not None and workspace["status"] == "Running":
-        try:
-            incus.guest(config["instance"], readiness_probe(config["user"]))
-            checks.append({"name": "tools-and-rex", "ok": True, "detail": "tools found, process signaling works, and Rex server responds"})
-        except DinoError:
-            checks.append({"name": "tools-and-rex", "ok": False, "detail": "guest tools, process signaling, or Rex server unavailable"})
-            workspace["ready"] = False
-    ready = workspace is not None and workspace["status"] == "Running" and workspace["ready"]
-    if workspace is None:
-        detail = "workspace absent; run rebuild"
-    elif workspace["status"] != "Running":
-        detail = "workspace is not running"
-    elif not workspace["ready"]:
-        detail = "workspace provisioning or readiness check incomplete"
-    else:
-        detail = "ready"
+    if workspace is not None and workspace["status"] == "Running" and policy_ready:
+        checks.extend(runtime_checks(incus, config))
+        if config["rex"]["tailscale"]:
+            try:
+                incus.guest(config["instance"], user_probe(config["user"], 'rex_enabled=$(systemctl --user is-enabled rex.service)\ntest "$rex_enabled" = enabled\n"$HOME/.local/state/dino/toolbox/bin/rex" --autostart=false server tailscale pair --json >/dev/null'))
+                checks.append({"name": "rex-tailscale", "ok": True, "detail": "Rex boot startup is enabled and native Tailscale HTTPS endpoint is ready"})
+            except (DinoError, OSError):
+                checks.append({"name": "rex-tailscale", "ok": False, "detail": "Rex native endpoint is not ready or boot startup is disabled; check rex.service enablement, rex server status, manual Tailscale enrollment, or pending startup flags"})
+    elif config["gpu"] == "none":
+        checks.append({"name": "gpu", "ok": True, "detail": "not applicable: target has no GPU capability"})
+    ready = bool(workspace and workspace["status"] == "Running" and workspace["ready"] and all(check["ok"] for check in checks))
+    if workspace is not None and not ready:
+        workspace["ready"] = False
+    detail = "ready" if ready else "workspace absent or required readiness checks failed; inspect diagnostics before rebuild"
     checks.append({"name": "workspace", "ok": ready, "detail": detail})
     result["checks"] = checks
     return result

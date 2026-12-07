@@ -3,8 +3,9 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createWorkspaceService } from '../src/service/create-workspace-service.js';
 import { RemoteOperation, type RemoteRequest } from '../src/remote/schemas.js';
-import { loadConfig } from '../src/config/load-config.js';
+import { loadRecipe } from '../src/config/load-config.js';
 import { createWorkspaceFixture } from './helpers/create-workspace-fixture.js';
+import { readPublishedConnection } from './helpers/read-published-connection.js';
 
 const directories: string[] = [];
 afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
@@ -17,7 +18,7 @@ describe('reload existing workspaces', () => {
     await writeFile(join(fixture.home, '.pi/agent/untracked'), 'new local input');
     const calls: RemoteRequest[] = [];
     const progress: string[] = [];
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: { LOCAL_TOKEN: 'selected-local-secret' },
       run: async () => { throw new Error('Reload must not invoke Git, Rex, SSH shell commands or Pi /reload locally'); },
       interactive: async () => { throw new Error('No terminal session'); },
@@ -42,11 +43,11 @@ describe('reload existing workspaces', () => {
   it('rejects a missing local source before any remote operation', async () => {
     const fixture = await createWorkspaceFixture();
     directories.push(fixture.home);
-    const config = await loadConfig(fixture.directory);
+    const config = await loadRecipe(fixture.directory);
     config.files = [{ source: '../missing', destination: '.zshrc', exclude: [] }];
     await writeFile(join(fixture.directory, 'dino.json'), JSON.stringify(config));
     const calls: RemoteRequest[] = [];
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: { LOCAL_TOKEN: 'token' },
       run: async () => ({ stdout: '', stderr: '' }), interactive: async () => {},
       remote: async request => { calls.push(request); return {}; }, confirm: async () => true, progress: () => {},
@@ -62,14 +63,14 @@ describe('reload existing workspaces', () => {
     const realDirectory = join(fixture.home, '.config/dino');
     await mkdir(join(fixture.home, '.config'), { recursive: true });
     await symlink(fixture.directory, realDirectory);
-    const config = await loadConfig(fixture.directory);
+    const config = await loadRecipe(fixture.directory);
     config.ssh.publicKey = '../.ssh/key.pub';
     config.ssh.identityFile = '../.ssh/key';
     config.credentials.environment = { GH_TOKEN: { type: 'file', path: 'token' } };
     await writeFile(join(fixture.directory, 'token'), 'relative-local-secret');
     await writeFile(join(fixture.directory, 'dino.json'), JSON.stringify(config));
     const calls: RemoteRequest[] = [];
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: realDirectory, homeDirectory: fixture.home, environment: {},
       run: async () => ({ stdout: '', stderr: '' }), interactive: async () => {},
       remote: async request => {
@@ -82,6 +83,6 @@ describe('reload existing workspaces', () => {
     await service.rebuild(true);
     expect(calls[1]?.credentials?.environment).toEqual({ GH_TOKEN: 'relative-local-secret' });
     expect(calls[1]?.authorizedKey).toBe((await readFile(join(fixture.home, '.ssh/key.pub'), 'utf8')).trim());
-    expect(await readFile(join(fixture.directory, '.state/ssh_config'), 'utf8')).toContain(join(fixture.home, '.ssh/key'));
+    expect((await readPublishedConnection(fixture.directory, 'vps')).sshConfig).toContain(join(fixture.home, '.ssh/key'));
   });
 });

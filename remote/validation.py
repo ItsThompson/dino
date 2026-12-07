@@ -1,8 +1,10 @@
 import re
 
+from resolved_config import validate_config
+
 from upload_validation import (
     MAX_TOTAL_BYTES, SECRET_PATHS, decode_content, overlaps,
-    require, validate_files, validate_mapping_metadata,
+    require, validate_files,
 )
 
 OPERATIONS = {"bootstrap", "preflight", "rebuild", "reload", "status", "repos", "doctor", "update"}
@@ -14,25 +16,16 @@ RESERVED_ENV = {
 }
 
 
-def validate(request):
+def validate(request, *, guest=False):
     require(isinstance(request, dict), "Invalid request")
+    allowed = {"operation", "config", "authorizedKey", "nixFiles", "configFiles", "force", "credentials"}
+    if guest:
+        allowed.update({"profileScript", "installerUrl", "installScript", "readinessScript"})
+    require(not set(request) - allowed, "Unknown request fields")
     operation = request.get("operation")
     require(isinstance(operation, str) and operation in OPERATIONS, "Unknown operation")
     config = request.get("config")
-    require(isinstance(config, dict) and type(config.get("version")) is int and config["version"] == 1, "Invalid config version")
-    name = config.get("instance")
-    require(isinstance(name, str) and bool(re.fullmatch(r"[a-z][a-z0-9-]{0,61}[a-z0-9]|[a-z]", name)), "Invalid instance name")
-    require(name not in {"default", "dino"}, "Reserved instance name")
-    user = config.get("user")
-    require(isinstance(user, str) and bool(re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}", user)), "Invalid workspace user")
-    require(user not in {"root", "ubuntu", "nobody", "daemon", "incus", "www-data"}, "Reserved workspace user")
-    require(config.get("image") == "images:ubuntu/24.04", "Unexpected image")
-    limits = config.get("limits")
-    require(isinstance(limits, dict), "Invalid limits")
-    for key in ("cpus", "memoryGiB", "diskGiB", "poolGiB"):
-        require(type(limits.get(key)) is int and 0 < limits[key] <= 4096, "Invalid resource limit")
-    require(limits["poolGiB"] >= limits["diskGiB"] + 10, "Pool requires 10 GiB of headroom")
-    validate_mapping_metadata(config)
+    validate_config(config)
     require(type(request.get("force", False)) is bool, "Invalid force flag")
     if operation in {"rebuild", "reload"}:
         require(isinstance(request.get("configFiles"), list), "Explicit configFiles list required")
@@ -41,6 +34,7 @@ def validate(request):
     seen = validate_files(files)
     credentials = request.get("credentials", {})
     require(isinstance(credentials, dict), "Invalid credentials")
+    require(not set(credentials) - {"environment", "files"}, "Unknown credential payload fields")
     secret_paths = validate_files(credentials.get("files", []), credentials=True)
     ordinary_paths = validate_files(request.get("configFiles", []), ordinary=True)
     require(not any(overlaps(path, secret) for path in ordinary_paths for secret in secret_paths | SECRET_PATHS), "Ordinary and credential paths overlap")

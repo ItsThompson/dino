@@ -6,6 +6,7 @@ from pathlib import Path
 
 from guest_apply import apply
 from guest_fs import safe_write
+from guest_docker import configure_docker
 from guest_runtime import as_user, command
 from validation import validate
 
@@ -47,9 +48,10 @@ def configure_user(request):
 def main():
     try:
         request = json.load(sys.stdin)
-        validate(request)
+        validate(request, guest=True)
         if request["operation"] == "rebuild":
             account = configure_user(request)
+            configure_docker(request["config"])
             as_user(account, request["installScript"])
         else:
             account = pwd.getpwnam(request["config"]["user"])
