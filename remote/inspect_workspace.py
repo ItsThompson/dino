@@ -3,7 +3,7 @@ import json
 import shutil
 from pathlib import Path
 
-from common import PROJECT, require_owned
+from common import NIC, PROJECT, require_owned
 
 
 def pool_filesystem_path():
@@ -31,18 +31,16 @@ def host_metrics():
 
 
 def private_ipv4(state):
-    for name, interface in state.get("network", {}).items():
-        if name == "lo":
+    interface = state.get("network", {}).get(NIC, {})
+    for address in interface.get("addresses", []):
+        if address.get("family") != "inet" or address.get("scope") != "global":
             continue
-        for address in interface.get("addresses", []):
-            if address.get("family") != "inet" or address.get("scope") != "global":
-                continue
-            try:
-                candidate = ipaddress.IPv4Address(address["address"])
-            except (ValueError, KeyError):
-                continue
-            if candidate.is_private and not candidate.is_loopback and not candidate.is_link_local:
-                return str(candidate)
+        try:
+            candidate = ipaddress.IPv4Address(address["address"])
+        except (ValueError, KeyError):
+            continue
+        if candidate.is_private and not candidate.is_loopback and not candidate.is_link_local:
+            return str(candidate)
     return None
 
 

@@ -7,7 +7,7 @@ import { ConfigSchema, type Source } from '../src/config/schemas.js';
 
 const directories: string[] = [];
 const configWith = (environment: Record<string, Source>, files: Array<{ source: Source; destination: string }> = []) => ConfigSchema.parse({
-  version: 1, host: 'vps', ssh: { publicKey: '~/key.pub', identityFile: '~/key' },
+  version: 2, target: 'vps', gpu: 'none', host: 'vps', ssh: { publicKey: '~/key.pub', identityFile: '~/key' },
   pi: { source: '~/.pi/agent' }, credentials: { environment, files },
 });
 const unexpectedRun = async (): Promise<string> => { throw new Error('Unexpected process'); };

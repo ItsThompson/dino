@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { initializeConfig } from '../../src/config/initialize-config.js';
-import { ConfigSchema } from '../../src/config/schemas.js';
+import { RecipeSchema } from '../../src/config/recipe-schema.js';
 
 export async function createWorkspaceFixture() {
   const home = await mkdtemp(join(tmpdir(), 'dino-service-'));
@@ -14,9 +14,9 @@ export async function createWorkspaceFixture() {
   await mkdir(join(home, '.pi/agent'), { recursive: true });
   await writeFile(join(home, '.pi/agent/settings.json'), '{"local":true}');
   await initializeConfig(directory, {
-    host: 'dino', publicKey: '~/.ssh/key.pub', identityFile: '~/.ssh/key', piSource: '~/.pi/agent',
+    target: 'vps', host: 'dino', publicKey: '~/.ssh/key.pub', identityFile: '~/.ssh/key', piSource: '~/.pi/agent',
   });
-  const config = ConfigSchema.parse(JSON.parse(await readFile(join(directory, 'dino.json'), 'utf8')));
+  const config = RecipeSchema.parse(JSON.parse(await readFile(join(directory, 'dino.json'), 'utf8')));
   config.credentials.environment = { GH_TOKEN: { type: 'env', name: 'LOCAL_TOKEN' } };
   await writeFile(join(directory, 'dino.json'), JSON.stringify(config));
   return { home, directory };

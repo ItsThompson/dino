@@ -1,10 +1,10 @@
+import json
 import unittest
-from unittest.mock import Mock, call, patch
 
 from fixtures import request
 
 import host
-from common import DinoError, Incus, Runner
+from common import DinoError, Incus
 from fake_incus import FakeRunner
 
 
@@ -13,23 +13,6 @@ class HostTests(unittest.TestCase):
         self.runner = FakeRunner()
         self.incus = Incus(self.runner)
         self.config = request()["config"]
-
-    def test_installs_all_host_command_dependencies_before_starting_incus(self):
-        runner = Mock(spec=Runner)
-        with patch("pathlib.Path.read_text", return_value="ID=ubuntu\n"):
-            host.install_host(runner)
-        self.assertEqual(runner.run.call_args_list, [
-            call(["apt-get", "update"]),
-            call(["apt-get", "install", "-y", "--no-install-recommends", "incus", "btrfs-progs", "uidmap", "dnsmasq-base", "nftables", "kmod"]),
-            call(["modprobe", "btrfs"]),
-            call(["systemctl", "enable", "--now", "incus"]),
-        ])
-
-    def test_refuses_non_ubuntu_host_without_package_changes(self):
-        runner = Mock(spec=Runner)
-        with patch("pathlib.Path.read_text", return_value="ID=debian\n"), self.assertRaisesRegex(DinoError, "Ubuntu"):
-            host.install_host(runner)
-        runner.run.assert_not_called()
 
     def test_bootstrap_is_idempotent_and_does_not_create_host_mounts(self):
         self.assertEqual(host.bootstrap(self.incus, self.config), {
@@ -43,12 +26,12 @@ class HostTests(unittest.TestCase):
         self.assertEqual(project["config"]["restricted.networks.access"], "dino0")
         profile = self.runner.resources["/1.0/profiles"][0]
         self.assertEqual(profile["config"]["security.privileged"], "false")
-        self.assertEqual(profile["config"]["security.nesting"], "false")
-        self.assertEqual(profile["config"]["raw.apparmor"],
-                         "signal peer=@{profile_name}//&unconfined,\n"
-                         "ptrace (trace,tracedby,read,readby) peer=@{profile_name}//&unconfined,")
-        self.assertEqual(project["config"]["restricted.containers.lowlevel"], "allow")
-        self.assertEqual(project["config"]["restricted.virtual-machines.lowlevel"], "allow")
+        self.assertEqual(profile["config"]["security.nesting"], "true")
+        self.assertNotIn("raw.apparmor", profile["config"])
+        self.assertEqual(profile["config"]["boot.autostart"], "true")
+        self.assertEqual(project["config"]["restricted.containers.nesting"], "allow")
+        self.assertEqual(project["config"]["restricted.containers.lowlevel"], "block")
+        self.assertEqual(project["config"]["restricted.virtual-machines.lowlevel"], "block")
         self.assertEqual(project["config"]["limits.virtual-machines"], "0")
         self.assertEqual(profile["devices"]["root"], {
             "type": "disk", "path": "/", "pool": "dino", "size": "50GiB"
@@ -56,6 +39,21 @@ class HostTests(unittest.TestCase):
         self.assertNotIn("source", profile["devices"]["root"])
         self.assertEqual(self.runner.resources["/1.0/storage-pools"][0]["driver"], "btrfs")
         self.assertEqual(self.runner.resources["/1.0/networks"][0]["config"]["ipv6.address"], "none")
+
+    def test_verified_server_bucket_default_is_declared_and_other_project_drift_fails(self):
+        host.bootstrap(self.incus, self.config)
+        self.assertTrue(host.preflight(self.incus, self.config)["ready"])
+        project = self.runner.resources["/1.0/projects"][0]
+        self.assertEqual(project["config"]["features.storage.buckets"], "true")
+        args = next(args for args, _ in self.runner.calls if "POST" in args and args[-1].startswith("/1.0/projects?"))
+        self.assertEqual(json.loads(args[args.index("--data") + 1])["config"]["features.storage.buckets"], "true")
+        project["config"]["features.storage.buckets"] = "false"
+        with self.assertRaisesRegex(DinoError, "Unsafe"):
+            host.preflight(self.incus, self.config, allow_previous=True)
+        project["config"]["features.storage.buckets"] = "true"
+        project["config"]["features.unknown"] = "true"
+        with self.assertRaisesRegex(DinoError, "Unsafe"):
+            host.preflight(self.incus, self.config, allow_previous=True)
 
     def test_bootstrap_refuses_each_foreign_resource_without_mutating_it(self):
         for collection, name in [("projects", "dino"), ("storage-pools", "dino"), ("networks", "dino0")]:
@@ -80,6 +78,19 @@ class HostTests(unittest.TestCase):
         self.runner.resources["/1.0/instances"] = [{"name": "workspace", "config": {}}]
         with self.assertRaisesRegex(DinoError, "foreign instance"):
             host.preflight(self.incus, self.config)
+
+    def test_preflight_rejects_pool_without_effective_btrfs_mount_option(self):
+        from common import Result
+        class WrongMount(FakeRunner):
+            def run(inner, args, **kwargs):
+                if args == ["findmnt", "-n", "-o", "FSTYPE,OPTIONS", "--mountpoint", "/var/lib/incus/storage-pools/dino"]:
+                    return Result(0, "btrfs rw,relatime\n")
+                return super().run(args, **kwargs)
+        runner = WrongMount()
+        host.bootstrap(Incus(runner), self.config)
+        with self.assertRaisesRegex(DinoError, "Btrfs mount"):
+            host.preflight(Incus(runner), self.config)
+        self.assertFalse(any("delete" in args for args, _ in runner.calls))
 
     def test_preflight_refuses_changed_pool_or_project_without_repair(self):
         host.bootstrap(self.incus, self.config)

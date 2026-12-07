@@ -7,23 +7,47 @@ import { createRemoteClient } from '../remote/create-remote-client.js';
 import type { RemoteResult } from '../remote/schemas.js';
 import { createWorkspaceService } from '../service/create-workspace-service.js';
 import { CancelledError } from '../errors.js';
+import { loadRecipe } from '../config/load-config.js';
+import { migrateConfig } from '../config/migrate-config.js';
+import { resolveTarget } from '../config/recipe-schema.js';
 import { Action, actions } from './actions.js';
 import { initialize } from './initialize.js';
 import type { ActionOptions, ProgramOptions } from './types.js';
 
 export function createProgram(options: ProgramOptions): Command {
   const program = new Command('dino')
-    .description('Manage one disposable Incus development workspace over SSH')
+    .description('Manage disposable Incus workspaces on explicit targets over SSH')
     .version(options.version)
-    .option('--config <directory>', 'configuration directory', join(options.homeDirectory, '.dino'));
+    .option('--config <directory>', 'configuration directory', join(options.homeDirectory, '.dino'))
+    .option('--target <name>', 'named deployment target; never selected implicitly');
 
   const execute = async (action: Action, actionOptions: ActionOptions) => {
-    const directory = resolve(program.opts<{ config: string }>().config);
+    const globalOptions = program.opts<{ config: string; target?: string }>();
+    const directory = resolve(globalOptions.config);
+    if (action === Action.MIGRATE) {
+      const result = await migrateConfig(directory, options.homeDirectory);
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return;
+    }
+    if (action === Action.INIT) {
+      const result = await initialize(directory, { ...actionOptions, ...(globalOptions.target ? { target: globalOptions.target } : {}) }, options.interactive);
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return;
+    }
+    let target = globalOptions.target;
+    if (!target && !options.interactive) throw new Error('Select a target with --target <name>');
+    const recipe = await loadRecipe(directory);
+    if (!target) {
+      const answer = await select({ message: 'Select a target', options: Object.entries(recipe.targets).map(([value, config]) => ({ value, label: `${value}: ${config.host}/${config.instance}` })) });
+      if (isCancel(answer)) throw new CancelledError();
+      target = answer;
+    }
+    resolveTarget(recipe, target);
     if (!options.interactive && !actionOptions.yes && (action === Action.BOOTSTRAP || action === Action.REBUILD)) {
       throw new Error('Destructive or host-changing actions require --yes without an interactive terminal');
     }
     const service = createWorkspaceService({
-      directory, homeDirectory: options.homeDirectory, environment: process.env,
+      directory, target, homeDirectory: options.homeDirectory, environment: process.env,
       run: runProcess, interactive: runInteractive, remote: createRemoteClient(runProcess),
       confirm: async message => {
         const answer = await confirm({ message, initialValue: false });
@@ -33,8 +57,7 @@ export function createProgram(options: ProgramOptions): Command {
       progress: message => process.stderr.write(`${message}\n`),
     });
     let result: RemoteResult;
-    if (action === Action.INIT) result = await initialize(directory, actionOptions, options.interactive);
-    else if (action === Action.BOOTSTRAP) result = await service.bootstrap(actionOptions.yes ?? false);
+    if (action === Action.BOOTSTRAP) result = await service.bootstrap(actionOptions.yes ?? false);
     else if (action === Action.REBUILD) result = await service.rebuild(actionOptions.yes ?? false);
     else if (action === Action.RELOAD) result = await service.reload(actionOptions.force ?? false);
     else result = await service[action]();
@@ -46,7 +69,7 @@ export function createProgram(options: ProgramOptions): Command {
     if (definition.value === Action.BOOTSTRAP || definition.value === Action.REBUILD) command.option('--yes', 'confirm the host change or irreversible deletion');
     if (definition.value === Action.RELOAD) command.option('--force', 'back up and replace conflicting server configuration edits');
     if (definition.value === Action.INIT) {
-      command.option('--host <destination>', 'existing SSH destination for VPS administration')
+      command.option('--host <destination>', 'existing SSH destination for host administration')
         .option('--public-key <file>', 'existing Ed25519 public key to authorize in the workspace')
         .option('--identity-file <file>', 'existing private key path, never uploaded')
         .option('--pi-source <directory>', 'local Pi agent configuration directory', '~/.pi/agent');

@@ -1,4 +1,5 @@
 export interface ActionOptions {
+  target?: string;
   yes?: boolean;
   force?: boolean;
   host?: string;

@@ -8,6 +8,7 @@ import { ConfigSchema } from '../src/config/schemas.js';
 
 const directories: string[] = [];
 const options = {
+  target: 'vps',
   host: 'build-host',
   publicKey: '~/.ssh/id_ed25519.pub',
   identityFile: '~/.ssh/id_ed25519',
@@ -26,7 +27,7 @@ afterEach(async () => {
 
 describe('configuration validation', () => {
   const input = {
-    version: 1,
+    version: 2, target: 'vps', gpu: 'none',
     host: 'build-host',
     ssh: { publicKey: options.publicKey, identityFile: options.identityFile },
     pi: { source: options.piSource },
@@ -45,7 +46,7 @@ describe('configuration validation', () => {
     { user: 'dev;id' },
     { instance: '../workspace' },
     { instance: '-workspace' },
-    { version: 2 },
+    { version: 1 },
     { packages: ['git'] },
     { limits: { poolGiB: 53 } },
     { limits: { cpus: 1.5 } },
@@ -131,26 +132,26 @@ describe('configuration validation', () => {
 
   it('does not expose accidental literal credentials in validation errors', async () => {
     const directory = await temporaryDirectory();
-    await writeFile(join(directory, 'dino.json'), JSON.stringify({ ...input, credentials: { environment: { TOKEN: 'top-secret-token' } } }));
-    await expect(loadConfig(directory)).rejects.toThrow('credentials.environment.TOKEN');
-    await expect(loadConfig(directory)).rejects.not.toThrow('top-secret-token');
+    await writeFile(join(directory, 'dino.json'), JSON.stringify({ version: 2, ssh: input.ssh, pi: input.pi, targets: { vps: { host: 'build-host', gpu: 'none' } }, credentials: { environment: { TOKEN: 'top-secret-token' } } }));
+    await expect(loadConfig(directory, 'vps')).rejects.toThrow('credentials.environment.TOKEN');
+    await expect(loadConfig(directory, 'vps')).rejects.not.toThrow('top-secret-token');
   });
 
   it('reports invalid field paths without returning source values', async () => {
     const directory = await temporaryDirectory();
-    await writeFile(join(directory, 'dino.json'), JSON.stringify({ ...input, host: 'secret\ninvalid' }));
-    await expect(loadConfig(directory)).rejects.toThrow('Invalid dino.json fields: host');
-    await expect(loadConfig(directory)).rejects.not.toThrow('secret');
+    await writeFile(join(directory, 'dino.json'), JSON.stringify({ version: 2, ssh: input.ssh, pi: input.pi, targets: { vps: { host: 'secret\ninvalid', gpu: 'none' } } }));
+    await expect(loadConfig(directory, 'vps')).rejects.toThrow('Invalid dino.json fields: targets.vps.host');
+    await expect(loadConfig(directory, 'vps')).rejects.not.toThrow('secret');
   });
 
   it('reports malformed JSON without including its contents', async () => {
     const directory = await temporaryDirectory();
     await writeFile(join(directory, 'dino.json'), '{"token":"top-secret"');
-    await expect(loadConfig(directory)).rejects.toThrow('dino.json must contain valid JSON');
+    await expect(loadConfig(directory, 'vps')).rejects.toThrow('dino.json must contain valid JSON');
   });
 
   it('reports a missing config clearly', async () => {
-    await expect(loadConfig(await temporaryDirectory())).rejects.toThrow('Cannot read dino.json');
+    await expect(loadConfig(await temporaryDirectory(), 'vps')).rejects.toThrow('Cannot read dino.json');
   });
 });
 
@@ -161,7 +162,7 @@ describe('configuration initialization', () => {
     await writeFile(join(directory, '.git/marker'), 'keep');
     await initializeConfig(directory, options);
     expect(await readFile(join(directory, '.git/marker'), 'utf8')).toBe('keep');
-    expect((await loadConfig(directory)).host).toBe(options.host);
+    expect((await loadConfig(directory, 'vps')).host).toBe(options.host);
   });
 
   it('refuses a symlink used as the configuration directory', async () => {
@@ -197,7 +198,7 @@ describe('configuration initialization', () => {
   it('creates a usable pinned workspace with credential references, not credential values', async () => {
     const directory = await temporaryDirectory();
     await initializeConfig(directory, options);
-    const config = await loadConfig(directory);
+    const config = await loadConfig(directory, 'vps');
     expect(config.host).toBe('build-host');
     expect(config.instance).toBe('workspace');
     expect(config.user).toBe('dev');

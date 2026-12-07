@@ -62,6 +62,8 @@ def validate_files(files, *, credentials=False, ordinary=False):
     key = "destination" if credentials or ordinary else "path"
     for item in files:
         require(isinstance(item, dict), "Invalid uploaded file")
+        expected = {key, "content", "mode"} if ordinary else {key, "content"}
+        require(set(item) == expected, "Unknown or missing uploaded file fields")
         path = relative_path(item.get(key))
         require(not any(overlaps(path, previous) for previous in seen), "Duplicate or overlapping uploaded path")
         seen.add(path)

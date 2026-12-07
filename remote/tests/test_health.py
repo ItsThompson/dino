@@ -5,7 +5,7 @@ from unittest.mock import patch
 from fixtures import rebuild_request, request
 
 import controller
-from common import DinoError, GIB, Incus
+from common import DinoError, GIB, Incus, Result
 from fake_incus import FakeRunner
 from health import require_capacity
 from host import bootstrap
@@ -17,12 +17,18 @@ class HealthTests(unittest.TestCase):
             return "MemTotal: 8388608 kB\nMemAvailable: 7340032 kB\n"
         if str(path) == "/sys/fs/cgroup/cgroup.controllers":
             return "cpu memory io pids"
+        files = {"/proc/1/comm": "systemd", "/proc/filesystems": "nodev sysfs\nbtrfs\next4",
+                 "/sys/module/apparmor/parameters/enabled": "Y",
+                 "/sys/kernel/security/apparmor/profiles": "incus (enforce)\n",
+                 "/proc/sys/kernel/osrelease": "6.8.0-generic"}
+        if str(path) in files:
+            return files[str(path)]
         raise AssertionError("Unexpected host file: " + str(path))
 
     def test_preflight_checks_capacity_and_isolation_without_delete(self):
         runner = FakeRunner()
         bootstrap(Incus(runner), request()["config"])
-        with patch("pathlib.Path.read_text", autospec=True, side_effect=self.read_host_file), patch("os.cpu_count", return_value=4):
+        with patch("pathlib.Path.read_text", autospec=True, side_effect=self.read_host_file), patch("os.cpu_count", return_value=4), patch("os.geteuid", return_value=0):
             result = controller.dispatch(request("preflight"), runner)
         self.assertEqual(result, {"ready": True})
         self.assertFalse(any("delete" in args for args, _ in runner.calls))
@@ -41,6 +47,22 @@ class HealthTests(unittest.TestCase):
         with patch("pathlib.Path.read_text", autospec=True, side_effect=self.read_host_file), patch("os.cpu_count", return_value=4), patch("shutil.disk_usage", side_effect=disk_usage), patch("pathlib.Path.exists", autospec=True, side_effect=lambda path: str(path) == "/var/lib/incus"):
             with self.assertRaisesRegex(DinoError, "Incus filesystem"):
                 require_capacity(Incus(FakeRunner()), request()["config"], creating_pool=True)
+
+    def test_windows_physical_capacity_blocks_pool_even_with_large_virtual_filesystem(self):
+        import host_prerequisites
+        class WindowsRunner(FakeRunner):
+            def run(inner, args, **kwargs):
+                if args == ["wslpath", "-w", "/"]:
+                    return Result(0, r"\\wsl.localhost\Ubuntu-24.04")
+                if args == host_prerequisites.WINDOWS_SPACE_COMMAND:
+                    return Result(0, str(50 * GIB))
+                return super().run(args, **kwargs)
+        disk = SimpleNamespace(total=1000 * GIB, free=900 * GIB)
+        runner = WindowsRunner()
+        with patch("pathlib.Path.read_text", autospec=True, side_effect=self.read_host_file), patch("os.cpu_count", return_value=4), patch("shutil.disk_usage", return_value=disk):
+            with self.assertRaisesRegex(DinoError, "Windows physical disk space"):
+                require_capacity(Incus(runner), request()["config"], creating_pool=True, wsl=True)
+        self.assertFalse(any(args[0] == "apt-get" or "delete" in args for args, _ in runner.calls))
 
     def test_memory_or_cpu_shortage_fails_preflight(self):
         with patch("pathlib.Path.read_text", autospec=True, side_effect=self.read_host_file), patch("os.cpu_count", return_value=2):

@@ -1,5 +1,6 @@
 export enum Action {
   INIT = 'init',
+  MIGRATE = 'migrate',
   BOOTSTRAP = 'bootstrap',
   REBUILD = 'rebuild',
   RELOAD = 'reload',
@@ -12,8 +13,9 @@ export enum Action {
 }
 
 export const actions = [
+  { value: Action.MIGRATE, label: 'Migrate local configuration', description: 'Convert version 1 recipe and connection state locally without contacting hosts' },
   { value: Action.INIT, label: 'Create configuration', description: 'Create local configuration references with a pinned Nix toolbox' },
-  { value: Action.BOOTSTRAP, label: 'Prepare VPS host', description: 'Install and configure Incus without reinstalling the VPS' },
+  { value: Action.BOOTSTRAP, label: 'Prepare target host', description: 'Install and configure Incus without reinstalling the host' },
   { value: Action.RELOAD, label: 'Reload workspace', description: 'Apply local toolbox, configuration, and credentials without deleting the workspace' },
   { value: Action.REBUILD, label: 'Rebuild workspace', description: 'Erase and recreate the disposable workspace' },
   { value: Action.UPDATE, label: 'Update toolbox lockfile', description: 'Update local Nix pins through an existing workspace without deploying them' },

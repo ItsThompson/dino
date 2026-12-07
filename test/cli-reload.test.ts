@@ -40,7 +40,7 @@ describe('CLI reload transport', () => {
   it('passes --force to the reload request without requiring --yes', async () => {
     const fixture = await cliFixture();
     const program = createProgram({ homeDirectory: fixture.home, version: '0.1.0', interactive: false });
-    await program.parseAsync(['--config', fixture.directory, 'reload', '--force'], { from: 'user' });
+    await program.parseAsync(['--config', fixture.directory, '--target', 'vps', 'reload', '--force'], { from: 'user' });
     expect(fixture.stdout).toHaveBeenCalledWith(`${JSON.stringify({ operation: 'reload', force: true, destinations: ['.pi/agent/settings.json'] }, null, 2)}\n`);
   });
 
@@ -49,7 +49,7 @@ describe('CLI reload transport', () => {
     vi.mocked(select).mockResolvedValue('reload');
     vi.mocked(confirm).mockResolvedValue(force);
     const program = createProgram({ homeDirectory: fixture.home, version: '0.1.0', interactive: true });
-    await program.parseAsync(['--config', fixture.directory], { from: 'user' });
+    await program.parseAsync(['--config', fixture.directory, '--target', 'vps'], { from: 'user' });
     expect(fixture.stdout).toHaveBeenCalledWith(`${JSON.stringify({ operation: 'reload', force, destinations: ['.pi/agent/settings.json'] }, null, 2)}\n`);
     expect(confirm).toHaveBeenCalledWith({ message: 'Back up and replace conflicting server configuration edits?', initialValue: false });
   });

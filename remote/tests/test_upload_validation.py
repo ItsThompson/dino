@@ -11,14 +11,18 @@ def upload(destination, content=b"config", mode=0o644):
     return {"destination": destination, "content": base64.b64encode(content).decode(), "mode": mode}
 
 
+def credential_upload(destination, content=b"secret"):
+    return {"destination": destination, "content": base64.b64encode(content).decode()}
+
+
 class UploadValidationTests(unittest.TestCase):
     def test_reload_accepts_local_metadata_many_files_and_separate_credentials(self):
         payload = rebuild_request()
         payload["operation"] = "reload"
         del payload["authorizedKey"]
-        payload["config"]["files"] = [{"source": "/local/nvim", "destination": ".config/nvim"}]
+        payload["config"]["files"] = [{"source": "/local/nvim", "destination": ".config/nvim", "exclude": []}]
         payload["configFiles"] = [upload(".pi/agent/extensions/extension" + str(i) + ".ts") for i in range(700)]
-        payload["credentials"] = {"files": [upload(".pi/.env", b"secret")], "environment": {}}
+        payload["credentials"] = {"files": [credential_upload(".pi/.env", b"secret")], "environment": {}}
         self.assertIs(validate(payload), payload)
 
     def test_rejects_reserved_ordinary_paths_and_ancestors_of_credentials(self):
@@ -33,7 +37,7 @@ class UploadValidationTests(unittest.TestCase):
             for credential in [False, True]:
                 payload = rebuild_request()
                 if credential:
-                    payload["credentials"] = {"files": [upload(path)]}
+                    payload["credentials"] = {"files": [credential_upload(path)]}
                 else:
                     payload["configFiles"] = [upload(path)]
                 with self.subTest(path=path, credential=credential), self.assertRaises(DinoError):
@@ -47,14 +51,14 @@ class UploadValidationTests(unittest.TestCase):
                 validate(payload)
         payload = rebuild_request()
         payload["configFiles"] = [upload("secrets/file")]
-        payload["credentials"] = {"files": [upload("secrets")]}
+        payload["credentials"] = {"files": [credential_upload("secrets")]}
         with self.assertRaises(DinoError):
             validate(payload)
 
     def test_validates_local_mapping_metadata_without_reading_it(self):
         payload = rebuild_request()
         payload["config"]["pi"] = {"source": "/does/not/exist", "exclude": ["cache/**"]}
-        payload["config"]["files"] = [{"source": "~/missing", "destination": ".zshrc"}]
+        payload["config"]["files"] = [{"source": "~/missing", "destination": ".zshrc", "exclude": []}]
         self.assertIs(validate(payload), payload)
         payload["config"]["files"][0]["destination"] = "../bad"
         with self.assertRaises(DinoError):
@@ -80,7 +84,7 @@ class UploadValidationTests(unittest.TestCase):
             validate(payload)
         payload = rebuild_request()
         payload["configFiles"] = [upload("a", b"123456")]
-        payload["credentials"] = {"files": [upload("secret", b"123456")]}
+        payload["credentials"] = {"files": [credential_upload("secret", b"123456")]}
         with patch("validation.MAX_TOTAL_BYTES", 10), self.assertRaisesRegex(DinoError, "aggregate"):
             validate(payload)
 

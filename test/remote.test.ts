@@ -22,7 +22,7 @@ describe('remote transport', () => {
       return { stdout: JSON.stringify({ ok: true, result: { ready: true } }), stderr: '' };
     }, directory);
     const config = ConfigSchema.parse({
-      version: 1, host: 'dino', instance: 'workspace', user: 'dev', image: 'images:ubuntu/24.04',
+      version: 2, target: 'vps', gpu: 'none', host: 'dino', instance: 'workspace', user: 'dev', image: 'images:ubuntu/24.04',
       limits: { cpus: 4, memoryGiB: 6, diskGiB: 50, poolGiB: 60 },
       ssh: { alias: 'dino-workspace', publicKey: '~/.ssh/dino.pub', identityFile: '~/.ssh/dino' },
       pi: { source: '~/.pi/agent', exclude: ['extensions/pi-fleet'] },
@@ -33,6 +33,8 @@ describe('remote transport', () => {
     expect(calls).toHaveLength(1);
     const call = calls[0]!;
     expect(call.args).toContain('dino');
+    expect(call.args).toContain('StrictHostKeyChecking=yes');
+    expect(call.args).toContain('ForwardAgent=no');
     expect(call.args.join(' ')).not.toContain('secret-token');
     expect(JSON.parse(call.input!).request.credentials.environment.GH_TOKEN).toBe('secret-token');
     expect(JSON.parse(call.input!).modules).toEqual({ 'controller.py': 'def dispatch(request): pass' });

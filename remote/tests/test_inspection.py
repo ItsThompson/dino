@@ -52,6 +52,31 @@ class InspectionTests(unittest.TestCase):
                     result = controller.dispatch(request("doctor"), runner)
                 self.assertTrue(any(check["name"] == "workspace" and not check["ok"] for check in result["checks"]))
 
+    def test_status_and_doctor_select_managed_eth0_before_docker_bridge(self):
+        runner = FakeRunner()
+        bootstrap(Incus(runner), request()["config"])
+        runner.resources["/1.0/instances"] = [{
+            "name": "workspace", "type": "container", "profiles": ["dino"], "devices": {},
+            "config": {MARKER: OWNER, "user.dino.ready": "true"},
+        }]
+        runner.state["network"] = {
+            "docker0": {"addresses": [{"family": "inet", "scope": "global", "address": "172.17.0.1"}]},
+            "eth0": {"addresses": [{"family": "inet", "scope": "global", "address": "10.1.2.3"}]},
+        }
+        for operation in ["status", "doctor"]:
+            with self.subTest(operation=operation), patch("shutil.which", return_value="/usr/bin/incus"), patch("pathlib.Path.read_text", return_value=MEMINFO):
+                result = controller.dispatch(request(operation), runner)
+            self.assertEqual(result["workspace"]["ipv4"], "10.1.2.3")
+
+    def test_ipv4_selection_never_falls_back_to_docker_or_loopback_interfaces(self):
+        network = {
+            "docker0": {"addresses": [{"family": "inet", "scope": "global", "address": "172.17.0.1"}]},
+            "lo": {"addresses": [{"family": "inet", "scope": "global", "address": "10.0.0.1"}]},
+        }
+        self.assertIsNone(private_ipv4({"network": network}))
+        network["eth0"] = {"addresses": [{"family": "inet", "scope": "global", "address": "127.0.0.1"}]}
+        self.assertIsNone(private_ipv4({"network": network}))
+
     def test_ipv4_selection_rejects_loopback_link_local_and_public_addresses(self):
         state = {"network": {"eth0": {"addresses": [
             {"family": "inet", "scope": "global", "address": value}

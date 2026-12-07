@@ -16,7 +16,7 @@ async function fixture() {
   const directory = join(home, 'config');
   await mkdir(directory);
   const config = ConfigSchema.parse({
-    version: 1, host: 'vps',
+    version: 2, target: 'vps', gpu: 'none', host: 'vps',
     ssh: { publicKey: '~/identity.pub', identityFile: '~/identity' },
     pi: { source: '~/.pi/agent' },
   });

@@ -1,10 +1,12 @@
 import { constants } from 'node:fs';
 import { copyFile, lstat, mkdir, readFile, realpath } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import type { Config } from '../config/schemas.js';
+import { dirname, join, resolve } from 'node:path';
+import { ConfigSchema, type Config } from '../config/schemas.js';
 import type { Connection } from '../remote/schemas.js';
 import { expandHome } from '../files/expand-home.js';
 import { atomicWrite } from '../files/atomic-write.js';
+import { ensurePrivateDirectory, withStateLock } from '../files/with-state-lock.js';
+import { publishConnectionInclude, quoteSshPath, writeTargetConnection } from './connection-state.js';
 
 export async function configureConnection(options: {
   directory: string;
@@ -12,51 +14,48 @@ export async function configureConnection(options: {
   config: Config;
   connection: Connection;
 }): Promise<void> {
-  const state = resolve(options.directory, '.state');
-  const sshDirectory = join(options.homeDirectory, '.ssh');
-  if ([state, sshDirectory].some(path => /[\x00-\x1f\x7f]/.test(path))) throw new Error('SSH state paths must not contain control characters');
-  for (const directory of [state, sshDirectory]) {
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    if ((await lstat(directory)).isSymbolicLink()) throw new Error(`Refusing a symlink for SSH state: ${directory}`);
-  }
-  const configDirectory = await realpath(options.directory);
-  const quotePath = (path: string) => `"${path.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replaceAll('%', '%%')}"`;
-  const generatedPath = join(state, 'ssh_config');
-  const knownHostsPath = join(state, 'known_hosts');
-  const globalPath = join(sshDirectory, 'config');
-  const existing = await readFile(globalPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return '';
-    throw error;
-  });
-  const include = `Include ${quotePath(generatedPath)}`;
-  const alreadyIncluded = existing.split('\n').includes(include);
-  if (!alreadyIncluded) {
-    const declaredAliases = existing.split('\n').flatMap(line => /^\s*Host\s+/i.test(line) ? line.trim().split(/\s+/).slice(1) : []);
-    if (declaredAliases.includes(options.config.ssh.alias)) throw new Error(`SSH alias already exists: ${options.config.ssh.alias}`);
-    const current = await lstat(globalPath).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return undefined;
+  ConfigSchema.parse(options.config);
+  await mkdir(options.directory, { recursive: true });
+  await withStateLock(options.directory, async directory => {
+    const sshDirectory = join(options.homeDirectory, '.ssh');
+    if ([directory, sshDirectory].some(path => /[\x00-\x1f\x7f]/.test(path))) throw new Error('SSH state paths must not contain control characters');
+    await ensurePrivateDirectory(sshDirectory);
+    const generatedPath = join(directory, '.state/ssh_config');
+    const globalPath = join(sshDirectory, 'config');
+    const existing = await readFile(globalPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return '';
       throw error;
     });
-    if (current && !current.isFile()) throw new Error(`Add ${include} to your SSH configuration manually; dino does not replace symlinks`);
-    if (current) {
-      await copyFile(globalPath, `${globalPath}.dino-backup`, constants.COPYFILE_EXCL).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'EEXIST') throw error;
+    const include = `Include ${quoteSshPath(generatedPath)}`;
+    const includePaths = existing.split('\n').flatMap(line => /^\s*Include\s+/i.test(line)
+      ? (line.replace(/^\s*Include\s+/i, '').match(/"(?:\\.|[^"\\])*"|[^\s]+/g) ?? []) : []);
+    const resolvedIncludes = await Promise.all(includePaths.map(async path => {
+      const unquoted = path.replace(/^"|"$/g, '').replace(/\\(["\\])/g, '$1').replaceAll('%%', '%');
+      const expanded = expandHome(unquoted, options.homeDirectory, sshDirectory);
+      const parent = await realpath(dirname(expanded)).catch(() => dirname(expanded));
+      return resolve(parent, expanded.slice(dirname(expanded).length + 1));
+    }));
+    const alreadyIncluded = resolvedIncludes.includes(generatedPath);
+    const aliases = existing.split('\n').flatMap(line => /^\s*Host\s+/i.test(line) ? line.trim().split(/\s+/).slice(1) : []);
+    if (aliases.some(alias => alias.toLowerCase() === options.config.ssh.alias.toLowerCase())) throw new Error(`SSH alias already exists: ${options.config.ssh.alias}`);
+    if (!alreadyIncluded) {
+      const current = await lstat(globalPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
       });
+      if (current && !current.isFile()) throw new Error(`Add ${include} to your SSH configuration manually; dino does not replace symlinks`);
+      if (current) {
+        await copyFile(globalPath, `${globalPath}.dino-backup`, constants.COPYFILE_EXCL).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'EEXIST') throw error;
+        });
+      }
     }
-  }
-  await atomicWrite(knownHostsPath, `${options.config.ssh.alias} ${options.connection.hostKey}\n`);
-  await atomicWrite(generatedPath, [
-    `Host ${options.config.ssh.alias}`,
-    `  HostName ${options.connection.ipv4}`,
-    `  User ${options.config.user}`,
-    `  ProxyJump ${options.config.host}`,
-    `  IdentityFile ${quotePath(expandHome(options.config.ssh.identityFile, options.homeDirectory, configDirectory))}`,
-    '  IdentitiesOnly yes',
-    `  UserKnownHostsFile ${quotePath(knownHostsPath)}`,
-    `  HostKeyAlias ${options.config.ssh.alias}`,
-    '  StrictHostKeyChecking yes',
-    '  ForwardAgent no',
-    '',
-  ].join('\n'));
-  if (!alreadyIncluded) await atomicWrite(globalPath, `${include}\n${existing}`);
+    await writeTargetConnection({
+      directory, homeDirectory: options.homeDirectory, config: options.config, connection: options.connection,
+      beforePublish: async () => {
+        await publishConnectionInclude(directory);
+        if (!alreadyIncluded) await atomicWrite(globalPath, `${include}\n${existing}`);
+      },
+    });
+  });
 }

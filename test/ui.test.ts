@@ -19,7 +19,7 @@ describe('CLI entry points', () => {
 
   it('refuses an unattended rebuild without explicit approval before reading credentials or connecting', async () => {
     const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
-    await expect(program.parseAsync(['rebuild'], { from: 'user' })).rejects.toThrow('require --yes');
+    await expect(program.parseAsync(['rebuild'], { from: 'user' })).rejects.toThrow('--target');
   });
 
   it('does not open an interactive wizard when stdin is not a terminal', async () => {

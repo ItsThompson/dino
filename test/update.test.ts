@@ -10,6 +10,22 @@ const directories: string[] = [];
 afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
 
 describe('explicit toolbox updates', () => {
+  it('serializes concurrent shared lockfile replacements and preserves the winning update', async () => {
+    const fixture = await createWorkspaceFixture();
+    directories.push(fixture.home);
+    const path = join(fixture.directory, 'workspace/flake.lock');
+    const original = await readFile(path, 'utf8');
+    const updates = [`${original}\n`, `${original}\n\n`];
+    const results = await Promise.allSettled(updates.map(updated => saveLockfile(fixture.directory, original, updated)));
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter(result => result.status === 'rejected')).toHaveLength(1);
+    const winner = results.findIndex(result => result.status === 'fulfilled');
+    expect(await readFile(path, 'utf8')).toBe(updates[winner]);
+    const saved = results[winner]!;
+    if (saved.status !== 'fulfilled') throw new Error('Expected one successful update');
+    expect(await readFile(saved.value, 'utf8')).toBe(original);
+  });
+
   it('updates the local lockfile with a backup, without deploying or transferring credentials', async () => {
     const fixture = await createWorkspaceFixture();
     directories.push(fixture.home);
@@ -17,7 +33,7 @@ describe('explicit toolbox updates', () => {
     const original = await readFile(path, 'utf8');
     const updated = `${original}\n`;
     const calls: RemoteRequest[] = [];
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: {},
       run: async () => { throw new Error('No local credentials are needed'); }, interactive: async () => {},
       remote: async request => { calls.push(request); return { lock: Buffer.from(updated).toString('base64') }; },
@@ -53,7 +69,7 @@ describe('explicit toolbox updates', () => {
     directories.push(fixture.home);
     const path = join(fixture.directory, 'workspace', 'flake.lock');
     const original = await readFile(path, 'utf8');
-    const service = createWorkspaceService({
+    const service = createWorkspaceService({ target: 'vps',
       directory: fixture.directory, homeDirectory: fixture.home, environment: {},
       run: async () => ({ stdout: '', stderr: '' }), interactive: async () => {},
       remote: async () => {

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fixtures import rebuild_request
-from test_upload_validation import upload
+from test_upload_validation import credential_upload, upload
 from guest_apply import apply
 from guest_toolbox import REQUIRED_TOOLS, Toolbox
 
@@ -103,7 +103,7 @@ class ApplyTests(unittest.TestCase):
             upload(".pi/agent/extensions/runtime/package.json", b'{"dependencies":{"example":"1.0.0"}}'),
             upload(".pi/agent/extensions/runtime/package-lock.json", b"{}"),
         ]
-        payload["credentials"] = {"environment": {"GH_TOKEN": "super-secret"}, "files": [upload(".pi/agent/auth.json", b"secret-token")]}
+        payload["credentials"] = {"environment": {"GH_TOKEN": "super-secret"}, "files": [credential_upload(".pi/agent/auth.json", b"secret-token")]}
         sessions = self.home / ".pi/agent/sessions"
         sessions.mkdir(parents=True)
         (sessions / "active.json").write_text("live")
@@ -219,11 +219,11 @@ class ApplyTests(unittest.TestCase):
     def test_failed_dependency_restore_keeps_private_original_backup_and_reports_recovery_path(self):
         payload = self.payload()
         payload["configFiles"] = [upload(".pi/agent/package.json", b'{"dependencies":{"example":"1.0.0"}}')]
-        payload["credentials"] = {"environment": {"GH_TOKEN": "original-secret"}, "files": [upload(".pi/agent/auth.json", b"original-auth-secret")]}
+        payload["credentials"] = {"environment": {"GH_TOKEN": "original-secret"}, "files": [credential_upload(".pi/agent/auth.json", b"original-auth-secret")]}
         self.apply(payload)
         modules = self.home / ".pi/agent/node_modules"
         (modules / "runtime.js").write_text("only-original-copy")
-        payload["credentials"] = {"environment": {"GH_TOKEN": "replacement-secret"}, "files": [upload(".pi/agent/auth.json", b"replacement-auth-secret")]}
+        payload["credentials"] = {"environment": {"GH_TOKEN": "replacement-secret"}, "files": [credential_upload(".pi/agent/auth.json", b"replacement-auth-secret")]}
         rename = os.rename
         failures = []
         def fail_switch_and_restore(source, destination, **options):

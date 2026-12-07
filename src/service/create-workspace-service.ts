@@ -1,12 +1,11 @@
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { z } from 'zod';
 import { loadConfig } from '../config/load-config.js';
 import { collectNixFiles } from '../config/collect-nix-files.js';
 import { saveLockfile } from '../config/save-lockfile.js';
 import { configureConnection } from '../connection/configure-connection.js';
 import { registerRexHost } from '../connection/register-rex-host.js';
-import { atomicWrite } from '../files/atomic-write.js';
+import { readCachedConnection } from '../connection/connection-state.js';
+import { withStateLock } from '../files/with-state-lock.js';
 import { CancelledError } from '../errors.js';
 import { connectionSchema, RemoteOperation } from '../remote/schemas.js';
 import { readAuthorizedKey } from './read-authorized-key.js';
@@ -16,14 +15,16 @@ import type { ServiceDependencies } from './types.js';
 export function createWorkspaceService(deps: ServiceDependencies) {
   return {
     async bootstrap(yes: boolean) {
-      const config = await loadConfig(deps.directory);
-      if (!yes && !await deps.confirm(`Install/configure Incus on ${config.host}? This changes host packages, storage, and networking.`)) throw new CancelledError();
-      deps.progress('Preparing the Ubuntu host for Incus. The VPS is not reinstalled.');
+      const config = await loadConfig(deps.directory, deps.target);
+      const warning = `Install/configure Incus for target ${config.target} (${config.host}/${config.instance})? This changes host packages, storage, and networking.`;
+      deps.progress(warning);
+      if (!yes && !await deps.confirm(warning)) throw new CancelledError();
+      deps.progress('Preparing the Ubuntu host for Incus. The host is not reinstalled.');
       return deps.remote({ operation: RemoteOperation.BOOTSTRAP, config });
     },
 
     async rebuild(yes: boolean) {
-      const config = await loadConfig(deps.directory);
+      const config = await loadConfig(deps.directory, deps.target);
       deps.progress('Checking local configuration and credential sources.');
       const [authorizedKey, { nixFiles, configFiles, credentials }] = await Promise.all([
         readAuthorizedKey(config, deps.homeDirectory, deps.directory),
@@ -32,22 +33,21 @@ export function createWorkspaceService(deps: ServiceDependencies) {
       await deps.run({ command: 'rex', args: ['version'] });
       deps.progress('Checking Incus ownership and host resources.');
       await deps.remote({ operation: RemoteOperation.PREFLIGHT, config, authorizedKey, nixFiles, configFiles });
-      const warning = `Delete ${config.host}/${config.instance} and ALL its code, databases, history, and sessions? No backup is kept.`;
+      const warning = `Delete target ${config.target} (${config.host}/${config.instance}) and ALL its code, datasets, checkpoints, Docker images/volumes, databases, history, and sessions? No backup is kept.`;
       deps.progress(warning);
-      if (!yes && !await deps.confirm('Continue with this rebuild?')) throw new CancelledError();
+      if (!yes && !await deps.confirm(`Continue with rebuilding target ${config.target} (${config.host}/${config.instance})?`)) throw new CancelledError();
       deps.progress(`Rebuilding ${config.instance}. A setup failure leaves the workspace unavailable until you retry.`);
       const connection = connectionSchema.parse(await deps.remote({
         operation: RemoteOperation.REBUILD, config, authorizedKey, nixFiles, configFiles, credentials,
       }));
       await configureConnection({ directory: deps.directory, homeDirectory: deps.homeDirectory, config, connection });
-      await atomicWrite(join(deps.directory, '.state', 'connection.json'), `${JSON.stringify(connection, null, 2)}\n`);
       deps.progress('Checking Rex over the workspace SSH connection.');
       await deps.run({ command: 'rex', args: ['-S', `ssh://${config.ssh.alias}`, 'ls', '--json'], timeoutMs: 30_000 });
       return { ready: true, address: `ssh://${config.ssh.alias}` };
     },
 
     async reload(force = false) {
-      const config = await loadConfig(deps.directory);
+      const config = await loadConfig(deps.directory, deps.target);
       deps.progress('Checking local toolbox, configuration, and credential sources.');
       const deployment = await collectDeployment(config, deps);
       deps.progress('Reloading the existing workspace without deleting code or restarting services.');
@@ -55,7 +55,7 @@ export function createWorkspaceService(deps: ServiceDependencies) {
     },
 
     async update() {
-      const config = await loadConfig(deps.directory);
+      const config = await loadConfig(deps.directory, deps.target);
       const nixFiles = await collectNixFiles(deps.directory);
       const original = nixFiles.find(file => file.path === 'flake.lock');
       if (!original) throw new Error('Workspace requires flake.lock');
@@ -65,21 +65,21 @@ export function createWorkspaceService(deps: ServiceDependencies) {
         throw new Error('Local Nix configuration changed during update; no files were replaced');
       }
       const backup = await saveLockfile(deps.directory, Buffer.from(original.content, 'base64').toString('utf8'), Buffer.from(result.lock, 'base64').toString('utf8'));
-      return { updated: true, backup, next: 'Review the new workspace/flake.lock, then run dino reload to deploy it.' };
+      return { updated: true, backup, next: `Review the shared workspace/flake.lock, then run dino --target ${config.target} reload to deploy it. Other targets are unchanged.` };
     },
 
     async status() {
-      const config = await loadConfig(deps.directory);
+      const config = await loadConfig(deps.directory, deps.target);
       return deps.remote({ operation: RemoteOperation.STATUS, config });
     },
 
     async repos() {
-      const config = await loadConfig(deps.directory);
+      const config = await loadConfig(deps.directory, deps.target);
       return deps.remote({ operation: RemoteOperation.REPOS, config });
     },
 
     async doctor() {
-      const config = await loadConfig(deps.directory);
+      const config = await loadConfig(deps.directory, deps.target);
       await Promise.all([
         readAuthorizedKey(config, deps.homeDirectory, deps.directory),
         collectDeployment(config, deps),
@@ -94,16 +94,16 @@ export function createWorkspaceService(deps: ServiceDependencies) {
     },
 
     async shell() {
-      const config = await loadConfig(deps.directory);
-      connectionSchema.parse(JSON.parse(await readFile(join(deps.directory, '.state', 'connection.json'), 'utf8')));
+      const config = await loadConfig(deps.directory, deps.target);
+      await readCachedConnection(deps.directory, config, deps.homeDirectory);
       await deps.interactive('ssh', ['--', config.ssh.alias]);
       return { disconnected: true };
     },
 
     async connect() {
-      const config = await loadConfig(deps.directory);
-      connectionSchema.parse(JSON.parse(await readFile(join(deps.directory, '.state', 'connection.json'), 'utf8')));
-      await registerRexHost(deps.run, config.ssh.alias);
+      const config = await loadConfig(deps.directory, deps.target);
+      await readCachedConnection(deps.directory, config, deps.homeDirectory);
+      await withStateLock(deps.directory, () => registerRexHost(deps.run, config.ssh.alias));
       return { address: `ssh://${config.ssh.alias}`, message: `Select ${config.ssh.alias} in Rex. If your app does not share CLI hosts, add this SSH address in Add Remote Host.` };
     },
   };

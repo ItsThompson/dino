@@ -9,10 +9,12 @@ def request(operation="status"):
     return {
         "operation": operation,
         "config": {
-            "version": 1, "host": "example.org", "instance": "workspace",
+            "version": 2, "target": "vps", "gpu": "none", "host": "example.org", "instance": "workspace",
             "user": "dev", "image": "images:ubuntu/24.04",
             "limits": {"cpus": 4, "memoryGiB": 6, "diskGiB": 50, "poolGiB": 60},
-            "pi": {"source": "~/.pi/agent"}, "files": [],
+            "ssh": {"alias": "dino-workspace", "publicKey": "~/.ssh/id_ed25519.pub", "identityFile": "~/.ssh/id_ed25519"},
+            "pi": {"source": "~/.pi/agent", "exclude": []}, "files": [],
+            "credentials": {"environment": {}, "files": []},
         },
     }
 

@@ -54,7 +54,7 @@ def configure_git(*, root=Path("/")):
 
 
 def apply(account, request, *, workspace="/opt/dino/workspace", toolbox_factory=Toolbox, system_root=Path("/")):
-    validate(request)
+    validate(request, guest=True)
     tree = SafeTree(account.pw_dir, account.pw_uid, account.pw_gid)
     with tree.lock(".config/dino/apply.lock"):
         return _apply(account, request, workspace, toolbox_factory, system_root)
