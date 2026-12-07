@@ -1,8 +1,10 @@
 # Dino
 
-Dino manages one disposable development workspace inside an Incus container on an Ubuntu VPS. Run the CLI on your Mac or Linux machine. Connect to the workspace through Rex or SSH.
+Dino manages disposable Incus development workspaces on named Ubuntu hosts, including a VPS or a WSL2 gaming PC. One shared recipe supplies tools, Pi configuration, dotfiles, and credential references. Each target has its own host, workspace identity, resource limits, and optional NVIDIA GPU access.
 
-The VPS stays in place. Rebuilding replaces only the managed workspace, including its code, databases, shell history, credentials, and running sessions. Dino restores declared tools, dotfiles, Pi configuration, and credentials from your local sources. Use `dino reload` to apply changes without replacing the workspace.
+Run the CLI on your Mac or Linux machine. Select a target explicitly with `--target <name>` or the interactive picker. There is no default target. Connect through Rex or SSH.
+
+The host stays in place. Rebuilding replaces only the selected workspace, including its code, datasets, Docker images and volumes, databases, shell history, credentials, and running sessions. Dino restores declared tools, dotfiles, Pi configuration, and credentials from your local sources. Use `dino --target vps reload` to apply changes without replacing the workspace.
 
 ## How it works
 
@@ -10,9 +12,9 @@ The VPS stays in place. Rebuilding replaces only the managed workspace, includin
 flowchart LR
     config["~/.dino configuration"] --> cli["Local dino CLI"]
     credentials["Existing local credentials"] --> cli
-    cli -->|Administrative SSH| host["Ubuntu VPS running Incus"]
-    host --> workspace["Disposable Ubuntu workspace: Nix tools, Pi, Rex"]
-    client["Rex on your computer"] -->|SSH through the VPS| workspace
+    cli -->|Explicit target and administrative SSH| host["Ubuntu VPS or WSL2 host running Incus"]
+    host --> workspace["Disposable Ubuntu workspace: Nix tools, Pi, Rex, Docker"]
+    client["Rex on your computer"] -->|SSH through the selected host| workspace
 ```
 
 Dino separates three responsibilities:
@@ -32,15 +34,16 @@ On your local machine:
 - [Rex](https://www.superlogical.com/rex/docs/installation), including the `rex` command on your `PATH`.
 - An existing Ed25519 SSH identity and its public key.
 
-On the VPS:
+On each target host:
 
-- Ubuntu with systemd, Python 3, and working SSH access. Its configured apt repositories must provide Incus; Dino does not add a package repository.
+- Ubuntu 24.04 amd64 with systemd, Python 3, and working SSH access. When installation or upgrade is required, Dino uses the fingerprint-verified Zabbly Incus LTS repository.
 - Root access, or passwordless `sudo -n` for administration.
-- Cgroup v2 CPU and memory controllers, plus kernel support for Btrfs and unprivileged containers.
+- Cgroup v2 CPU, memory, and pids controllers, plus Btrfs, unprivileged containers, and enforced AppArmor.
+- Incus 6.0.7 or newer within LTS 6.0, or 6.19 or newer. Releases 6.1 through 6.18 require a manual forward upgrade.
 - Enough resources for your [configured limits](docs/configuration.md#resource-limits).
 - Outbound access to Ubuntu repositories, the Incus image server, GitHub, Nix downloads and caches, and Rex downloads.
 
-You do not need Nix or Incus installed locally. Dino installs Incus on the VPS and Nix inside the workspace.
+You do not need Nix or Incus installed locally. Dino prepares Incus on the selected host and installs Nix and Docker inside the workspace. WSL2 has additional [host and GPU requirements](docs/configuration.md#wsl2-and-gpu-requirements).
 
 ## Install the CLI
 
@@ -76,9 +79,9 @@ gh auth login --hostname github.com --git-protocol https
 
 The VPS account must be root or able to run `sudo -n` without a password. SSH must permit TCP forwarding for the workspace connection.
 
-### 2. Initialize your configuration
+### 2. Initialize or migrate your configuration
 
-**Skip this step if you already have a populated `~/.dino` repository.** Initialization refuses to overwrite existing configuration.
+**Skip initialization if you already have a populated `~/.dino` repository.** Initialization refuses to overwrite existing configuration. Convert a version 1 recipe with `dino migrate`; this changes only local configuration and connection state. See [migration](docs/configuration.md#migrate-an-existing-recipe).
 
 Run the interactive initializer:
 
@@ -89,7 +92,7 @@ dino init
 Or provide the inputs directly:
 
 ```sh
-dino init \
+dino --target vps init \
   --host dino \
   --public-key "$HOME/.ssh/id_ed25519.pub" \
   --identity-file "$HOME/.ssh/id_ed25519" \
@@ -102,12 +105,12 @@ Review `~/.dino/dino.json` and `~/.dino/workspace/flake.nix`. The initializer co
 
 Manage the recipe in Git if you want a baseline for later diffs. Neither reload nor rebuild requires a commit.
 
-### 3. Prepare the VPS
+### 3. Prepare the selected host
 
 **Bootstrap changes host packages, networking, and storage.** Review the configuration first, especially resource limits.
 
 ```sh
-dino bootstrap
+dino --target vps bootstrap
 ```
 
 Approve the prompt to install and configure Incus. Bootstrap does not create the development workspace or reinstall the VPS.
@@ -117,7 +120,7 @@ Approve the prompt to install and configure Incus. Bootstrap does not create the
 **Rebuild permanently deletes the previous workspace. There is no automatic backup or rollback.** Save and push any work that you want to keep.
 
 ```sh
-dino rebuild
+dino --target vps rebuild
 ```
 
 Approve the prompt. Dino checks local configuration and credential sources, verifies managed Incus resources, and provisions a fresh workspace.
@@ -127,7 +130,7 @@ A successful result includes its SSH address. Dino also verifies that Rex answer
 ### 5. Connect Rex
 
 ```sh
-dino connect
+dino --target vps connect
 ```
 
 Select `dino-workspace` in Rex. If the app does not share the CLI's saved hosts, use **Add Remote Host** with `ssh://dino-workspace`.
@@ -137,12 +140,12 @@ Run `dino` without arguments to open the action wizard. See [operations](docs/op
 ### Apply local changes
 
 ```sh
-dino reload
+dino --target vps reload
 ```
 
 Reload applies the locked toolbox, mapped dotfiles, local Pi configuration, and credentials to the existing workspace. It preserves code, history, and running sessions. It never invokes Pi's `/reload` or restarts your sessions.
 
-Dino detects edits to managed configuration on the server. Review conflicts before using `dino reload --force` to back up and replace them. Local credentials always replace their deployed copies without ordinary backups.
+Dino detects edits to managed configuration on the server. Review conflicts before using `dino --target vps reload --force` to back up and replace them. Local credentials always replace their deployed copies without ordinary backups.
 
 See [reload behavior](docs/operations.md#reload-configuration) for deletion, conflict, and first-adoption rules.
 
@@ -156,11 +159,12 @@ See [configuration](docs/configuration.md) for credential sources, version pinni
 
 ## Safety and verification
 
-- The workspace user has passwordless sudo inside an unprivileged container. It has no Dino-provided host mount or Incus management socket.
+- The workspace user has passwordless sudo inside an unprivileged container with an isolated UID map and enforced AppArmor. Dino never exposes the host's Incus or Docker socket.
+- GPU targets expose only `/dev/dxg` and read-only WSL NVIDIA libraries. They do not mount host homes, Windows drives, or the host root filesystem.
 - Containers share the host kernel. They are not equivalent to virtual machines for security isolation.
 - Credentials supplied to the workspace are accessible to its sudo-capable programs. A rebuild cannot undo external actions or revoke leaked tokens.
 - Nix pins the toolbox inputs, not the entire Ubuntu system. Pi configuration comes from your local source, not a Git branch.
-- A passing local test suite does not verify live provisioning. Validate the first bootstrap, rebuild, reload, guest SSH connection, and Rex session on your target VPS.
+- A passing local test suite does not verify live provisioning. Validate bootstrap, rebuild, reload, guest SSH, Rex, and restart recovery on each target host.
 
 ## Development
 
@@ -170,6 +174,6 @@ Python 3 is also required locally to run the remote controller's tests.
 npm run check
 ```
 
-This runs TypeScript checks, local and remote unit tests, and the build. It does not bootstrap or rebuild a real VPS.
+This runs TypeScript checks, local and remote unit tests, and the build. It does not bootstrap or rebuild a real host.
 
 After changing CLI source, run `npm run build` before using the linked `dino` command. Use `npm run dev -- --help` to run the TypeScript entry point directly.

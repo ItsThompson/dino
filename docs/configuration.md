@@ -5,16 +5,16 @@ Dino reads a separate configuration repository, normally `~/.dino`. Keep your pe
 Use a different checkout with the global option:
 
 ```sh
-dino --config "$HOME/workspace-config" status
+dino --config "$HOME/workspace-config" --target vps status
 ```
 
-This selects a configuration, not an additional workspace. Dino manages one workspace per VPS through its dedicated Incus project.
+`--config` selects the shared recipe. `--target` selects one entry in its target registry. Dino manages one workspace per host through its dedicated Incus project. Interactive commands offer a target picker; unattended commands require `--target`, even with `--yes`.
 
 ## Configuration responsibilities
 
 | Location in your configuration repository | Purpose |
 | --- | --- |
-| `dino.json` | Administrative SSH destination, workspace identity, resource limits, local configuration sources, and credential references |
+| `dino.json` | Shared configuration sources and credentials, plus named targets with deployment settings |
 | `workspace/flake.nix` | Nix definition of the installed toolbox |
 | `workspace/flake.lock` | Locked Nix inputs used by rebuild and reload |
 | `workspace/rex.nix` | Starter derivation with pinned Rex downloads and checksums |
@@ -24,22 +24,53 @@ These locations have different roles. Editing the CLI's starter templates does n
 
 For an existing recipe, replace `pi.repository` and `pi.branch` with `pi.source`. Set it to your local Pi agent directory, normally `~/.pi/agent`. Dino rejects the removed repository fields rather than choosing between two sources.
 
-Canonical validation lives in [`src/config/schemas.ts`](../src/config/schemas.ts) and [`remote/validation.py`](../remote/validation.py). Unknown fields are rejected.
+Canonical recipe validation lives in [`src/config/recipe-schema.ts`](../src/config/recipe-schema.ts). Shared field rules live in [`src/config/schemas.ts`](../src/config/schemas.ts); the remote boundary uses [`remote/resolved_config.py`](../remote/resolved_config.py). Unknown fields are rejected.
+
+## Migrate an existing recipe
+
+Run `dino migrate` once for a version 1 recipe. Migration preserves shared values, the VPS identity, SSH host keys, and connection metadata. It makes no remote requests and does not rebuild or upgrade either host. Repeating a completed migration does nothing.
+
+Migration creates a `vps` target from the existing deployment and a `gaming-pc` target with starter settings. Review the new target before use. Both targets default to native Rex Tailscale disabled.
+
+Migration saves recovery data under `.state/`. Keep it until the version 2 recipe and migrated SSH configuration are verified. After a successful migration, the migration backup and completion marker can be removed together. Keep the active target connection files and SSH includes.
 
 ## Operational settings
 
-Edit `dino.json` to set these inputs:
+Version 2 recipes declare `version: 2` and a nonempty `targets` object. Keep these shared fields at the recipe root:
 
-- `host`: an existing SSH destination for VPS administration, such as `dino`.
-- `instance`: the managed container name. The starter value is `workspace`.
 - `user`: the non-root workspace account. The starter value is `dev`; it receives passwordless sudo inside the container.
 - `image`: currently restricted to `images:ubuntu/24.04`.
-- `ssh.alias`: the generated workspace alias, initially `dino-workspace`. It must differ from `host`.
 - `ssh.publicKey`: the existing Ed25519 public key to authorize in the workspace.
 - `ssh.identityFile`: the existing local identity path used by SSH. Dino does not upload the private key.
 - `pi.source`: the local directory whose contents Dino deploys beneath the workspace's `~/.pi/agent`.
 - `pi.exclude`: additional relative paths or patterns to omit, such as `extensions/pi-fleet`.
 - `files`: explicit mappings from local files or directories to destinations beneath the workspace user's home directory.
+- `credentials`: shared environment and file mappings from existing local credential sources.
+
+Each entry in `targets` declares:
+
+- `host`: an existing administrative SSH destination, such as `dino` or `gaming-pc-admin`.
+- `instance`: the managed container name, initially `workspace`.
+- `sshAlias`: the generated workspace alias, initially `dino-workspace`. It must be unique across targets and distinct from every administrative hostname.
+- `limits`: that target's CPU, memory, root quota, and pool size.
+- `gpu`: `none` or `wsl-nvidia`.
+- `rex`: optionally `{ "tailscale": true }` for native mobile access. Omission defaults to disabled. Enabled targets require a lowercase DNS-safe `sshAlias` of at most 63 characters.
+
+Targets cannot override shared sources or credentials. Use distinct administrative destinations and workspace aliases for separate hosts. The selected target is resolved before any transport request; changing a target identity invalidates its cached connection.
+
+To add another host, add an entry under `targets` rather than rerunning `init`. For example, this object can be the value of `targets["gaming-pc"]`:
+
+```json
+{
+  "host": "gaming-pc-admin",
+  "instance": "gaming-pc-workspace",
+  "sshAlias": "gaming-pc-workspace",
+  "gpu": "wsl-nvidia",
+  "limits": { "cpus": 16, "memoryGiB": 22, "diskGiB": 300, "poolGiB": 350 }
+}
+```
+
+Adjust the limits to the host before bootstrap. Native Rex access remains disabled unless you explicitly add `rex: { "tailscale": true }`.
 
 Configuration sources accept absolute paths, `~/`, and relative paths. Relative configuration sources resolve from the configuration directory, not the CLI's working directory.
 
@@ -66,7 +97,7 @@ Neovim plugins, language servers, and parsers remain managed by your Neovim conf
 
 ## Resource limits
 
-Set limits before the first bootstrap:
+Set `targets.<name>.limits` before the first bootstrap. The values below apply to that target:
 
 | Setting | Starter value | Meaning |
 | --- | --- | --- |
@@ -85,6 +116,18 @@ The pool must exceed the root quota by at least 10 GiB. Dino also checks:
 **Existing resources are not automatically resized or migrated.** Dino refuses configuration drift instead of silently changing a pool, profile, or project. Restore the matching configuration or plan an explicit migration before changing these settings.
 
 Btrfs subvolumes can bypass the nominal root quota. The loop pool provides the outer size bound, but its sparse file does not reserve all physical space in advance. Keep host storage under observation. See the [Incus quota notes](https://linuxcontainers.org/incus/docs/main/reference/storage_btrfs/#quotas).
+
+## WSL2 and GPU requirements
+
+Use an Ubuntu 24.04 amd64 WSL2 distribution with systemd enabled and Linux filesystem backing for Incus. Keep Incus storage off Windows-mounted filesystems. Allocate enough WSL memory and CPU for the target's limits and host overhead.
+
+The kernel must enable AppArmor and load enforcing profiles. Dino refuses disabled enforcement; it does not change Windows boot settings or weaken confinement. Explicit host preparation installs persistent securityfs and AppArmor dependencies before Incus startup. Doctor checks those dependencies without repairing them.
+
+For `gpu: "wsl-nvidia"`, install a compatible Windows NVIDIA driver that exposes `/dev/dxg` and WSL driver libraries. Dino exposes only that device and the required read-only library directories. Ambiguous or changed driver paths require manual review. Targets with `gpu: "none"` receive no GPU devices or NVIDIA toolkit.
+
+Dino checks both Linux free space and the Windows volume that backs the WSL disk. A sparse Btrfs pool does not reserve that Windows capacity.
+
+See [Docker and GPU checks](operations.md#docker-and-gpu-checks) and [native Rex access](operations.md#native-rex-access-from-mobile).
 
 ## Customize the toolbox
 
@@ -180,6 +223,6 @@ The workspace user has sudo. File permissions protect credentials from ordinary 
 - **Pi configuration:** rebuild and reload deploy the current local source, including uncommitted and untracked configuration.
 - **Ubuntu:** the image alias and packages installed through apt can change independently of the Nix lock.
 
-Use `dino update` to refresh Nix inputs through an existing ready workspace. Review the resulting local lockfile before reloading. See [the update procedure](operations.md#update-packages).
+Use `dino --target vps update` to refresh the shared Nix inputs through that target's existing ready workspace. Review the resulting local lockfile before reloading. Other running targets stay unchanged until you explicitly reload or rebuild them. See [the update procedure](operations.md#update-packages).
 
 Commit your recipe and lockfile in the configuration repository when you want to save them. Rebuild and reload read local working files, so committing or pushing is not a prerequisite.
