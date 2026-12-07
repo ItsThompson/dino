@@ -2,7 +2,7 @@ import re
 
 from upload_validation import home_destination, local_source, require, validate_mapping_metadata
 
-CONFIG_KEYS = {"version", "target", "gpu", "host", "instance", "user", "image", "limits", "ssh", "pi", "files", "credentials"}
+CONFIG_KEYS = {"version", "target", "gpu", "rex", "host", "instance", "user", "image", "limits", "ssh", "pi", "files", "credentials"}
 
 
 def exact_fields(value, keys, label):
@@ -48,6 +48,11 @@ def validate_config(config):
     ssh = config["ssh"]
     exact_fields(ssh, {"alias", "publicKey", "identityFile"}, "SSH")
     require(isinstance(ssh["alias"], str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", ssh["alias"])), "Invalid SSH alias")
+    rex = config["rex"]
+    exact_fields(rex, {"tailscale"}, "Rex")
+    require(type(rex["tailscale"]) is bool, "Invalid Rex Tailscale flag")
+    if rex["tailscale"]:
+        require(bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", ssh["alias"])), "Rex Tailscale requires a lowercase DNS label of at most 63 characters")
     administrative_hostname = config["host"].rsplit("@", 1)[-1]
     require(ssh["alias"].lower() != administrative_hostname.lower(), "Workspace SSH alias collides with administrative host")
     local_source(ssh["publicKey"])

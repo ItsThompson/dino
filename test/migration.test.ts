@@ -53,6 +53,13 @@ async function fixture() {
 }
 
 describe('local recipe migration', () => {
+  it('rejects Rex settings in legacy recipes without altering the legacy file', async () => {
+    const { home, directory, legacy } = await fixture();
+    const content = JSON.stringify({ ...legacy, rex: { tailscale: true } });
+    await writeFile(join(directory, 'dino.json'), content);
+    await expect(migrateConfig(directory, home)).rejects.toThrow();
+    expect(await readFile(join(directory, 'dino.json'), 'utf8')).toBe(content);
+  });
   it.each(['host', 'user', 'alias', 'identityFile', 'ipv4'])('refuses to bless stale legacy connection state after %s changes', async field => {
     const { home, directory, legacy, connection } = await fixture();
     if (field === 'host') legacy.host = 'different-admin';
@@ -158,8 +165,9 @@ describe('local recipe migration', () => {
     await expect(loadConfig(directory, 'vps')).rejects.toThrow('dino migrate');
     const result = await migrateConfig(directory, home);
     const vps = await loadConfig(directory, 'vps');
-    expect(vps).toEqual({ ...legacy, version: 2, target: 'vps', gpu: 'none' });
+    expect(vps).toEqual({ ...legacy, version: 2, target: 'vps', gpu: 'none', rex: { tailscale: false } });
     const gaming = await loadConfig(directory, 'gaming-pc');
+    expect(gaming.rex).toEqual({ tailscale: false });
     expect(gaming).toMatchObject({ host: 'gaming-pc-admin', instance: 'gaming-pc-workspace', gpu: 'wsl-nvidia', ssh: { ...legacy.ssh, alias: 'gaming-pc-workspace' }, limits: { cpus: 16, memoryGiB: 22, diskGiB: 300, poolGiB: 350 } });
     expect(await lstat(directory).then(stat => stat.isSymbolicLink())).toBe(true);
     expect(await realpath(directory)).toBe(canonical);

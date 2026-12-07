@@ -9,9 +9,11 @@ def user_probe(user, script):
     return "user = " + repr(user) + "\nscript = " + repr("set -eu\n" + script) + '''
 import pwd, subprocess, sys
 account = pwd.getpwnam(user)
+runtime = "/run/user/" + str(account.pw_uid)
 result = subprocess.run(
-    ["/usr/sbin/runuser", "--user", user, "--", "bash", "-c", script],
-    cwd=account.pw_dir, env={"HOME": account.pw_dir, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"},
+    ["/usr/sbin/runuser", "--user", user, "--preserve-environment", "--", "bash", "-c", script],
+    cwd=account.pw_dir, env={"HOME": account.pw_dir, "USER": user, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
+                           "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": "unix:path=" + runtime + "/bus"},
     capture_output=True, check=False,
 )
 sys.exit(result.returncode)

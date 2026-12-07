@@ -16,6 +16,16 @@ class ValidationTests(unittest.TestCase):
             with self.subTest(gpu=value), self.assertRaisesRegex(DinoError, "GPU"):
                 validate(payload)
 
+    def test_resolved_config_requires_explicit_exact_rex_settings(self):
+        payload = rebuild_request()
+        del payload["config"]["rex"]
+        with self.assertRaisesRegex(DinoError, "missing config fields"):
+            validate(payload)
+        for rex in [{}, None, [], {"tailscale": 0}, {"tailscale": 1}, {"tailscale": "false"}, {"tailscale": None}, {"tailscale": True, "authKey": "not-accepted"}]:
+            payload["config"]["rex"] = rex
+            with self.subTest(rex=rex), self.assertRaisesRegex(DinoError, "Rex"):
+                validate(payload)
+
     def test_rejects_unknown_selected_configuration_fields(self):
         payload = rebuild_request()
         payload["config"].update(version=2, target="vps", gpu="none", targets={})

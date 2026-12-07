@@ -5,7 +5,7 @@ from unittest.mock import patch
 from fixtures import rebuild_request, request
 
 import controller
-from common import DinoError, GIB, Incus, Result
+from common import DinoError, GIB, Incus, MARKER, OWNER, Result
 from fake_incus import FakeRunner
 from health import require_capacity
 from host import bootstrap
@@ -24,6 +24,57 @@ class HealthTests(unittest.TestCase):
         if str(path) in files:
             return files[str(path)]
         raise AssertionError("Unexpected host file: " + str(path))
+
+    def test_doctor_checks_native_rex_endpoint_only_for_enabled_running_owned_workspace(self):
+        for enabled, pending, boot_state, status in [(True, False, "enabled", "Running"), (True, True, "enabled", "Running"), (True, False, "disabled", "Running"), (True, False, "enabled-runtime", "Running"), (True, False, "masked", "Running"), (True, False, "static", "Running"), (True, False, "indirect", "Running"), (False, False, "disabled", "Running"), (True, False, "enabled", "Stopped")]:
+            with self.subTest(enabled=enabled, pending=pending, boot_state=boot_state, status=status):
+                boot_enabled = boot_state == "enabled"
+                class NativeRexRunner(FakeRunner):
+                    def run(inner, args, **kwargs):
+                        if "exec" in args and "is-enabled rex.service" in args[-1] and not boot_enabled:
+                            inner.calls.append((list(args), kwargs.get("input_text")))
+                            raise DinoError("Rex boot startup disabled")
+                        if "exec" in args and "tailscale pair" in args[-1] and pending:
+                            inner.calls.append((list(args), kwargs.get("input_text")))
+                            raise DinoError("native Rex authentication pending")
+                        return super().run(args, **kwargs)
+                runner = NativeRexRunner()
+                payload = request("doctor")
+                payload["config"]["rex"]["tailscale"] = enabled
+                payload["config"]["user"] = "builder"
+                bootstrap(Incus(runner), payload["config"])
+                runner.resources["/1.0/instances"] = [{
+                    "name": "workspace", "type": "container", "config": {MARKER: OWNER, "user.dino.ready": "true"},
+                    "profiles": ["dino"], "devices": {},
+                }]
+                runner.state["status"] = status
+                runner.calls.clear()
+                disk = SimpleNamespace(total=100 * GIB, free=80 * GIB)
+                with patch("pathlib.Path.read_text", autospec=True, side_effect=self.read_host_file), patch("shutil.which", return_value="/usr/bin/incus"), patch("os.geteuid", return_value=0), patch("os.cpu_count", return_value=4), patch("shutil.disk_usage", return_value=disk):
+                    result = controller.dispatch(payload, runner)
+                native = [check for check in result["checks"] if check["name"] == "rex-tailscale"]
+                probes = [args[-1] for args, _ in runner.calls if "exec" in args and "tailscale pair" in args[-1]]
+                if enabled and status == "Running":
+                    self.assertEqual(len(native), 1)
+                    self.assertEqual(native[0]["ok"], boot_enabled and not pending)
+                    self.assertEqual(len(probes), 1)
+                    self.assertIn('"$HOME/.local/state/dino/toolbox/bin/rex" --autostart=false server tailscale pair --json >/dev/null', probes[0])
+                    self.assertIn('rex_enabled=$(systemctl --user is-enabled rex.service)', probes[0])
+                    self.assertIn('test "$rex_enabled" = enabled', probes[0])
+                    self.assertLess(probes[0].index('test "$rex_enabled" = enabled'), probes[0].index("tailscale pair"))
+                    self.assertIn("user = 'builder'", probes[0])
+                    self.assertIn('"/usr/sbin/runuser", "--user", user', probes[0])
+                    self.assertEqual(result["workspace"]["ready"], boot_enabled and not pending)
+                    if pending or not boot_enabled:
+                        self.assertIn("native endpoint is not ready", native[0]["detail"])
+                        self.assertIn("enrollment", native[0]["detail"])
+                        self.assertIn("startup flags", native[0]["detail"])
+                        self.assertIn("rex.service", native[0]["detail"])
+                        self.assertIn("boot", native[0]["detail"])
+                else:
+                    self.assertEqual(native, [])
+                    self.assertEqual(probes, [])
+                self.assertFalse(any("tailscale on" in " ".join(args) or "restart" in args or "stop" in args or "delete" in args for args, _ in runner.calls))
 
     def test_preflight_checks_capacity_and_isolation_without_delete(self):
         runner = FakeRunner()

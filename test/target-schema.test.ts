@@ -1,11 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import { ConfigSchema } from '../src/config/schemas.js';
-import { RecipeSchema } from '../src/config/recipe-schema.js';
+import { RecipeSchema, resolveTarget } from '../src/config/recipe-schema.js';
 
 const target = { host: 'admin', instance: 'workspace', sshAlias: 'workspace-ssh', gpu: 'none' };
 const recipe = { version: 2, ssh: { publicKey: '~/key.pub', identityFile: '~/key' }, pi: { source: '~/pi' }, targets: { vps: target } };
 
 describe('target registry validation', () => {
+  it('defaults Rex Tailscale off and resolves only the selected target setting', () => {
+    const parsed = RecipeSchema.parse({ ...recipe, targets: {
+      vps: target,
+      pc: { ...target, host: 'pc-admin', sshAlias: 'pc-workspace', rex: { tailscale: true } },
+    } });
+    expect(resolveTarget(parsed, 'vps').rex).toEqual({ tailscale: false });
+    expect(resolveTarget(parsed, 'pc').rex).toEqual({ tailscale: true });
+    expect(parsed.targets.vps!.rex).toEqual({ tailscale: false });
+  });
+  it.each([{}, { tailscale: 'true' }, { tailscale: 1 }, { tailscale: null }, { tailscale: true, hostname: 'other' }, { tailscale: true, flags: [] }])('rejects malformed Rex settings: %j', rex => {
+    expect(RecipeSchema.safeParse({ ...recipe, targets: { vps: { ...target, rex } } }).success).toBe(false);
+  });
+  it.each(['Workspace', 'work_space', 'work.space', 'workspace-', 'w'.repeat(64)])('requires a DNS-safe lowercase alias only with Tailscale enabled: %s', sshAlias => {
+    expect(RecipeSchema.safeParse({ ...recipe, targets: { vps: { ...target, sshAlias } } }).success).toBe(true);
+    expect(RecipeSchema.safeParse({ ...recipe, targets: { vps: { ...target, sshAlias, rex: { tailscale: true } } } }).success).toBe(false);
+  });
+  it.each(['w', 'workspace-123', 'w'.repeat(63)])('accepts Tailscale hostname boundary %s', sshAlias => {
+    expect(RecipeSchema.safeParse({ ...recipe, targets: { vps: { ...target, sshAlias, rex: { tailscale: true } } } }).success).toBe(true);
+  });
+  it('rejects duplicate native hostnames through the existing SSH alias constraint', () => {
+    const native = { ...target, rex: { tailscale: true } };
+    expect(RecipeSchema.safeParse({ ...recipe, targets: { vps: native, pc: { ...native, host: 'pc-admin' } } }).success).toBe(false);
+  });
   it.each(['root@workspace-ssh', 'root@WORKSPACE-SSH'])('rejects recursive administrative destination %s in resolved configurations and recipes', host => {
     const config = { ...recipe, target: 'vps', host, gpu: 'none', ssh: { ...recipe.ssh, alias: 'workspace-ssh' } };
     const { targets: _targets, ...resolved } = config;

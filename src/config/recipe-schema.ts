@@ -9,6 +9,7 @@ export const TargetSchema = z.strictObject({
   sshAlias: fields.ssh.shape.alias,
   limits: fields.limits,
   gpu: fields.gpu,
+  rex: fields.rex,
 });
 
 export const RecipeSchema = z.strictObject({

@@ -28,6 +28,19 @@ const validateScript = [
 describe('local and remote configuration contract', () => {
   it.each([
     { override: {}, accepted: true },
+    { override: { rex: { tailscale: true } }, accepted: true },
+    { override: { rex: { tailscale: false } }, accepted: true },
+    { override: { rex: {} }, accepted: false },
+    { override: { rex: null }, accepted: false },
+    { override: { rex: { tailscale: 'true' } }, accepted: false },
+    { override: { rex: { tailscale: 1 } }, accepted: false },
+    { override: { rex: { tailscale: null } }, accepted: false },
+    { override: { rex: { tailscale: true, hostname: 'other' } }, accepted: false },
+    { override: { rex: { tailscale: false, flags: [] } }, accepted: false },
+    ...['Workspace', 'work_space', 'work.space', 'workspace-', 'w'.repeat(64), 'w', 'workspace-123', 'w'.repeat(63)].flatMap(alias => [
+      { override: { rex: { tailscale: true }, ssh: { alias, publicKey: '~/key.pub', identityFile: '~/key' } }, accepted: ['w', 'workspace-123', 'w'.repeat(63)].includes(alias) },
+      { override: { rex: { tailscale: false }, ssh: { alias, publicKey: '~/key.pub', identityFile: '~/key' } }, accepted: true },
+    ]),
     { override: { gpu: 'wsl-nvidia', target: 'gaming-pc' }, accepted: true },
     { override: { gpu: 'nvidia' }, accepted: false },
     { override: { target: '../escape' }, accepted: false },

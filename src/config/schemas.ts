@@ -29,10 +29,14 @@ export enum GpuCapability {
 export const TargetNameSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/, 'Invalid target name')
   .refine(name => !['default', 'all', 'none', 'targets', 'constructor', 'prototype'].includes(name), 'Reserved target name');
 
+export const RexSchema = z.strictObject({ tailscale: z.boolean() }).default({ tailscale: false });
+export const RexHostnameSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/, 'Rex Tailscale requires a lowercase DNS label of at most 63 characters');
+
 export const ConfigSchema = z.strictObject({
   version: z.literal(2),
   target: TargetNameSchema,
   gpu: z.enum(GpuCapability),
+  rex: RexSchema,
   host: sshName,
   instance: z.string().regex(/^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/).refine(name => !['default', 'dino'].includes(name), 'Reserved instance name').default('workspace'),
   user: z.string().regex(/^[a-z_][a-z0-9_-]*$/).max(31).refine(user => !['root', 'ubuntu', 'nobody', 'daemon', 'incus', 'www-data'].includes(user), 'Reserved workspace user').default('dev'),
@@ -79,6 +83,9 @@ export const ConfigSchema = z.strictObject({
     }
   }).prefault({}),
 }).superRefine((config, context) => {
+  if (config.rex.tailscale && !RexHostnameSchema.safeParse(config.ssh.alias).success) {
+    context.addIssue({ code: 'custom', message: 'Rex Tailscale requires a lowercase DNS label of at most 63 characters', path: ['ssh', 'alias'] });
+  }
   const destinations = ['.pi/agent'];
   for (const [index, file] of config.files.entries()) {
     if (destinations.some(destination => hasPathOverlap(destination, file.destination))) {

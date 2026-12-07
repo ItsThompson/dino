@@ -6,7 +6,7 @@ from common import DinoError, GIB
 from host import preflight
 from host_prerequisites import check_host, windows_free_bytes
 from inspect_workspace import host_metrics, inspect
-from workspace_readiness import runtime_checks
+from workspace_readiness import runtime_checks, user_probe
 
 
 def require_capacity(incus, config, *, creating_pool=False, wsl=False):
@@ -57,6 +57,12 @@ def doctor(incus, config):
     workspace = result["workspace"]
     if workspace is not None and workspace["status"] == "Running" and policy_ready:
         checks.extend(runtime_checks(incus, config))
+        if config["rex"]["tailscale"]:
+            try:
+                incus.guest(config["instance"], user_probe(config["user"], 'rex_enabled=$(systemctl --user is-enabled rex.service)\ntest "$rex_enabled" = enabled\n"$HOME/.local/state/dino/toolbox/bin/rex" --autostart=false server tailscale pair --json >/dev/null'))
+                checks.append({"name": "rex-tailscale", "ok": True, "detail": "Rex boot startup is enabled and native Tailscale HTTPS endpoint is ready"})
+            except (DinoError, OSError):
+                checks.append({"name": "rex-tailscale", "ok": False, "detail": "Rex native endpoint is not ready or boot startup is disabled; check rex.service enablement, rex server status, manual Tailscale enrollment, or pending startup flags"})
     elif config["gpu"] == "none":
         checks.append({"name": "gpu", "ok": True, "detail": "not applicable: target has no GPU capability"})
     ready = bool(workspace and workspace["status"] == "Running" and workspace["ready"] and all(check["ok"] for check in checks))

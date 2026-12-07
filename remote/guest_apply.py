@@ -79,6 +79,8 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
     exports = "".join("unset " + key + "\n" for key in sorted(removed)) + exports
     path = str(home / ".local/state/dino/toolbox/bin") + ":" + str(home / ".local/bin") + ":" + str(home / ".nix-profile/bin") + ":/usr/local/bin:/usr/bin:/bin"
     dropin = "[Service]\nEnvironmentFile=%h/.config/dino/systemd-environment\nEnvironment=\"PATH=" + path + "\"\n"
+    if request["config"]["rex"]["tailscale"]:
+        dropin += "ExecStart=\nExecStart=%h/.local/state/dino/toolbox/bin/rex server run --log-format text --tailscale --tailscale-hostname " + request["config"]["ssh"]["alias"] + "\n"
     generated = {
         ".zshenv": (b'. "$HOME/.config/dino/profile"\n', 0o644),
         ".config/dino/profile": (PROFILE.encode(), 0o644),
@@ -103,6 +105,7 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
         transaction.toolbox_bins = shims.names
         dependencies.prepare(store)
         applied = False
+        systemd_reload_attempted = False
         try:
             result = transaction.commit()
             applied = True
@@ -112,13 +115,22 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
             configure_git(root=system_root)
             if request["operation"] == "rebuild":
                 as_user(account, "set -eu; rex terminfo setup; rex server install")
+            systemd_reload_attempted = True
             as_user(account, "systemctl --user daemon-reload")
             configure_shell(account, root=system_root)
+            if request["config"]["rex"]["tailscale"]:
+                # Socket activation cannot respond to native Tailscale clients after boot.
+                as_user(account, "systemctl --user enable rex.service")
         except Exception as error:
             incomplete = isinstance(error, RollbackError)
             for rollback in [dependencies.rollback, shims.rollback, toolbox.rollback] + ([transaction.rollback] if applied else []):
                 try:
                     rollback()
+                except Exception:
+                    incomplete = True
+            if systemd_reload_attempted:
+                try:
+                    as_user(account, "systemctl --user daemon-reload")
                 except Exception:
                     incomplete = True
             if incomplete:
