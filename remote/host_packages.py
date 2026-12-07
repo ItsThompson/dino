@@ -101,13 +101,15 @@ def _approved_version(runner):
 
 
 def prepare_packages(runner, *, incus_supported):
-    source_ready = validate_package_source(runner)
+    validate_package_source(runner)
     packages_ready = all(_installed(runner, package) for package in HOST_PACKAGES)
-    if source_ready and packages_ready and incus_supported:
+    if packages_ready and incus_supported:
         return
     runner.run(["apt-get", "update"])
     runner.run(["apt-get", "install", "-y", "--no-install-recommends",
                 "ca-certificates", "curl", "gnupg", *HOST_PACKAGES])
+    if incus_supported:
+        return
     key = managed_content(KEY_FILE)
     if key is None:
         key = runner.run(["curl", "--fail", "--silent", "--show-error", "--proto", "=https", KEY_URL]).stdout

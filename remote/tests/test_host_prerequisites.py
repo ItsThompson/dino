@@ -182,6 +182,33 @@ class HostPrerequisitesTests(unittest.TestCase):
         self.assertFalse(any(args[0] == "apt-get" or "restart" in args or "start" in args
                              for args, _ in self.runner.calls))
 
+    def test_supported_incus_is_preserved_when_host_packages_or_source_are_missing(self):
+        for version in ["6.0.7", "6.19", "7.0"]:
+            for missing_package in [False, True]:
+                with self.subTest(version=version, missing_package=missing_package):
+                    host_packages.SOURCE_FILE.unlink(missing_ok=True)
+                    host_packages.KEY_FILE.unlink(missing_ok=True)
+                    self.setup_install_processes()
+                    self.runner.calls.clear()
+                    self.runner.responses[("incus", "--version")] = Result(0, version)
+                    self.runner.responses[("incus", "--force-local", "query", "/1.0")] = Result(0, '{"environment":{"server_version":"' + version + '"}}')
+                    if missing_package:
+                        self.runner.responses[("dpkg-query", "-W", "--showformat=${db:Status-Abbrev}", "apparmor")] = Result(1)
+
+                    result = host_prerequisites.prepare_host(self.runner, {})
+
+                    self.assertTrue(result["ready"])
+                    self.assertEqual(result["incusVersion"], version)
+                    commands = [args for args, _ in self.runner.calls]
+                    self.assertFalse(any(any(arg.startswith(("incus=", "incus-client=")) for arg in args) for args in commands))
+                    self.assertFalse(any("restart" in args for args in commands))
+                    self.assertFalse(host_packages.SOURCE_FILE.exists())
+                    self.assertFalse(host_packages.KEY_FILE.exists())
+                    if missing_package:
+                        self.assertIn(["apt-get", "install", "-y", "--no-install-recommends", "ca-certificates", "curl", "gnupg", *host_packages.HOST_PACKAGES], commands)
+                    else:
+                        self.assertFalse(any(args[0] == "apt-get" for args in commands))
+
     def test_signing_key_probe_uses_no_keyring_and_still_rejects_nonzero_exit(self):
         self.setup_package_processes()
         self.put_approved_source()
@@ -278,6 +305,7 @@ class HostPrerequisitesTests(unittest.TestCase):
 
     def test_wsl_installs_boot_guards_before_package_install_and_is_idempotent(self):
         self.setup_install_processes()
+        self.runner.responses[("incus", "--version")] = Result(0, "6.0.0")
         self.setup_boot_processes()
         self.put("proc/sys/kernel/osrelease", "6.18-microsoft-standard-WSL2")
         result = host_prerequisites.prepare_host(self.runner, {})
@@ -378,6 +406,7 @@ class HostPrerequisitesTests(unittest.TestCase):
 
     def test_package_epoch_cannot_satisfy_the_upstream_minimum(self):
         self.setup_install_processes()
+        self.runner.responses[("incus", "--version")] = Result(0, "6.0.0")
         self.runner.responses[("apt-cache", "madison", "incus")] = Result(0,
             "incus | 1:6.0.0-1 | https://pkgs.zabbly.com/incus/lts-6.0 noble/main amd64 Packages\n")
         with self.assertRaisesRegex(DinoError, "no Incus >= 6.0.7"):
