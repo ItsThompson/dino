@@ -21,6 +21,32 @@ describe('process boundary', () => {
     expect(result.stdout).toBe(input);
   });
 
+  it('terminates and rejects when a stderr callback throws without leaking its error', async () => {
+    await expect(runProcess({
+      command: process.execPath,
+      args: ['-e', "process.on('SIGTERM', () => {}); process.stderr.write('ready'); setInterval(() => {}, 1000)"],
+      timeoutMs: 3_000,
+      onStderr: () => { throw new Error('private callback details'); },
+    })).rejects.toThrow(/^node stderr callback failed$/);
+  });
+
+  it('keeps the combined output limit when stderr is streamed', async () => {
+    await expect(runProcess({
+      command: process.execPath,
+      args: ['-e', "process.stdout.write('x'.repeat(5 * 1024 * 1024)); process.stderr.write('x'.repeat(5 * 1024 * 1024))"],
+      onStderr: () => {},
+    })).rejects.toThrow('exceeded the output limit');
+  });
+
+  it('redacts complete credentials split between stderr chunks', async () => {
+    await expect(runProcess({
+      command: process.execPath,
+      args: ['-e', "process.stderr.write('credential-'); setTimeout(() => { process.stderr.write('value'); process.exitCode = 1; }, 30)"],
+      secrets: ['credential-value'],
+      onStderr: () => {},
+    })).rejects.toThrow(/^node exited with code 1: \[REDACTED\]$/);
+  });
+
   it('redacts credentials from failing subprocess output', async () => {
     await expect(runProcess({
       command: process.execPath,

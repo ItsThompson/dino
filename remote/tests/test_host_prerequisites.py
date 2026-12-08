@@ -263,7 +263,7 @@ class HostPrerequisitesTests(unittest.TestCase):
             ["apt-get", "install", "-y", "--no-install-recommends", "ca-certificates", "curl", "gnupg",
              "btrfs-progs", "uidmap", "dnsmasq-base", "nftables", "kmod", "apparmor"],
             ["apt-get", "-o", "Dir::Etc::sourcelist=" + str(host_packages.SOURCE_FILE),
-             "-o", "Dir::Etc::sourceparts=-", "update"],
+             "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0", "update"],
             ["dpkg", "--compare-versions", "6.0.7-1", "ge", "6.0.7"],
             ["apt-get", "install", "-y", "--no-install-recommends", "incus=6.0.7-1", "incus-client=6.0.7-1"],
         ]
@@ -302,6 +302,72 @@ class HostPrerequisitesTests(unittest.TestCase):
         self.assertIn("https://pkgs.zabbly.com/incus/lts-6.0", source)
         self.assertEqual(host_packages.KEY_FILE.read_text(), "approved-armored-key")
         self.assertFalse(any("trusted=yes" in arg for args, _ in self.runner.calls for arg in args))
+        self.assertIn(["apt-get", "-o", "Dir::Etc::sourcelist=" + str(host_packages.SOURCE_FILE),
+                       "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0", "update"],
+                      [args for args, _ in self.runner.calls])
+
+    def test_resolute_preflight_allows_upgrade_without_mutation(self):
+        self.put("etc/os-release", 'ID=ubuntu\nVERSION_ID="26.04"\nVERSION_CODENAME=resolute\n')
+        self.runner.responses[("incus", "--version")] = Result(0, "6.0.5")
+        self.runner.responses[("incus", "--force-local", "query", "/1.0")] = Result(0, '{"environment":{"server_version":"6.0.5"}}')
+
+        result = host_prerequisites.check_host(self.runner, {}, allow_package_upgrade=True)
+
+        self.assertTrue(result["packageUpgradeRequired"])
+        self.assertFalse(any(args[0] in {"apt-get", "curl", "systemctl"} for args, _ in self.runner.calls))
+        self.assertFalse(host_packages.SOURCE_FILE.exists())
+
+    def test_resolute_installs_matching_lts_package_and_is_idempotent(self):
+        self.put("etc/os-release", 'ID=ubuntu\nVERSION_ID="26.04"\nVERSION_CODENAME=resolute\n')
+        self.setup_install_processes()
+        self.runner.responses[("incus", "--version")] = Result(0, "6.0.5")
+        self.runner.responses[("incus", "--force-local", "query", "/1.0")] = Result(0, '{"environment":{"server_version":"6.0.5"}}')
+        version = "1:6.0.7-ubuntu26.04-202611302339"
+        self.runner.responses[("apt-cache", "madison", "incus")] = Result(0,
+            "incus | 6.0.8-1 | https://pkgs.zabbly.com/incus/lts-6.0 noble/main amd64 Packages\n"
+            "incus | " + version + " | https://pkgs.zabbly.com/incus/lts-6.0 resolute/main amd64 Packages\n")
+        install = ["apt-get", "install", "-y", "--no-install-recommends", "incus=" + version, "incus-client=" + version]
+        self.runner.responses[tuple(install)] = Result(0)
+        self.runner.responses[("systemctl", "restart", "incus.service")] = Result(0)
+
+        result = host_prerequisites.prepare_host(self.runner, {})
+
+        self.assertEqual(result["incusVersion"], "6.0.7")
+        self.assertIn("Suites: resolute\n", host_packages.SOURCE_FILE.read_text())
+        self.assertNotIn("noble", host_packages.SOURCE_FILE.read_text())
+        commands = [args for args, _ in self.runner.calls]
+        self.assertIn(install, commands)
+        self.assertGreater(commands.index(["systemctl", "restart", "incus.service"]), commands.index(install))
+        self.runner.calls.clear()
+        self.assertTrue(host_prerequisites.prepare_host(self.runner, {})["ready"])
+        self.assertFalse(any(args[0] == "apt-get" or "restart" in args for args, _ in self.runner.calls))
+
+    def test_package_candidates_from_other_ubuntu_release_are_rejected(self):
+        self.setup_install_processes()
+        self.runner.responses[("incus", "--version")] = Result(0, "6.0.5")
+        self.runner.responses[("apt-cache", "madison", "incus")] = Result(0,
+            "incus | 6.0.7-1 | https://pkgs.zabbly.com/incus/lts-6.0 resolute/main amd64 Packages\n")
+        with self.assertRaisesRegex(DinoError, "no Incus >= 6.0.7"):
+            host_prerequisites.prepare_host(self.runner, {})
+        self.assertFalse(any(any(arg.startswith("incus=") for arg in args) for args, _ in self.runner.calls))
+
+    def test_resolute_rejects_existing_noble_source_before_mutation(self):
+        self.put("etc/os-release", 'ID=ubuntu\nVERSION_ID="26.04"\nVERSION_CODENAME=resolute\n')
+        self.put_approved_source()
+        with self.assertRaisesRegex(DinoError, "Refusing changed or foreign Incus apt source"):
+            host_prerequisites.prepare_host(self.runner, {})
+        self.assertFalse(any(args[0] in {"apt-get", "curl", "systemctl"} for args, _ in self.runner.calls))
+        self.assertIn("Suites: noble\n", host_packages.SOURCE_FILE.read_text())
+
+    def test_unsupported_or_mismatched_ubuntu_release_fails_before_mutation(self):
+        releases = [("ubuntu", "22.04", "jammy"), ("ubuntu", "26.04", "noble"),
+                    ("ubuntu", "24.04", "resolute"), ("debian", "26.04", "resolute")]
+        for distro, version, suite in releases:
+            with self.subTest(distro=distro, version=version, suite=suite):
+                self.put("etc/os-release", "ID=" + distro + "\nVERSION_ID=" + version + "\nVERSION_CODENAME=" + suite + "\n")
+                with self.assertRaisesRegex(DinoError, "supports only Ubuntu"):
+                    host_prerequisites.prepare_host(self.runner, {})
+        self.assertFalse(any(args[0] in {"apt-get", "curl", "systemctl"} for args, _ in self.runner.calls))
 
     def test_wsl_installs_boot_guards_before_package_install_and_is_idempotent(self):
         self.setup_install_processes()

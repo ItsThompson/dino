@@ -1,11 +1,10 @@
-import fcntl
 import os
-import stat
 from contextlib import contextmanager
 from pathlib import Path
 
 from common import DinoError, MARKER, NETWORK, POOL, PROFILE, PROJECT, require_owned
 from host_policy import assert_shape, definitions, recognize_policy, upgrade_policy
+from state_directory import StateDirectory
 
 
 def inventory(incus, config, desired=None):
@@ -79,18 +78,14 @@ def upgrade_after_deletion(incus, config):
 
 @contextmanager
 def host_lock(directory=Path("/var/lib/dino"), owner_uid=0):
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = directory.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner_uid:
-        raise DinoError("Unsafe controller state directory")
-    os.chmod(directory, 0o700)
-    fd = os.open(str(directory / "host.lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    store = StateDirectory(directory, owner_uid)
+    fd = None
     try:
-        info = os.fstat(fd)
-        if info.st_uid != owner_uid or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise DinoError("Unsafe controller lock")
-        os.fchmod(fd, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        yield
+        fd = store.lock("host.lock")
+        if fd is None:
+            raise DinoError("Host operation already running; check rebuild-status and retry after it finishes.")
+        yield fd
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
+        store.close()

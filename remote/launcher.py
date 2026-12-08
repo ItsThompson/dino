@@ -1,9 +1,9 @@
 import contextlib
+import importlib.abc
+import importlib.util
+import io
 import json
-import os
 import sys
-import tempfile
-from pathlib import Path
 
 MODULES = frozenset({
     "common.py", "controller.py", "guest.py", "guest_scripts.py", "health.py",
@@ -12,8 +12,29 @@ MODULES = frozenset({
     "guest_manifest.py", "guest_transaction.py", "guest_runtime.py", "guest_dependencies.py",
     "guest_toolbox.py", "guest_shims.py", "guest_apply.py", "resolved_config.py",
     "host_policy.py", "gpu_capability.py", "runtime_assets.py", "guest_docker.py", "workspace_readiness.py",
-    "host_prerequisites.py", "host_packages.py", "host_boot.py",
+    "host_prerequisites.py", "host_packages.py", "host_boot.py", "command_capture.py",
+    "rebuild_progress.py", "state_directory.py", "durable_jobs.py",
 })
+
+
+class ModuleBundle(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    def __init__(self, modules):
+        self.sources = {name[:-3]: source for name, source in modules.items()}
+        self.code = {name: compile(source, name + ".py", "exec") for name, source in self.sources.items()}
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in self.sources:
+            return importlib.util.spec_from_loader(fullname, self)
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        module.__file__ = module.__name__ + ".py"
+        exec(self.code[module.__name__], module.__dict__)
+
+    def get_source(self, fullname):
+        return self.sources[fullname]
 
 
 def launch():
@@ -27,24 +48,20 @@ def launch():
     if set(modules) != MODULES or any(not isinstance(value, str) for value in modules.values()):
         return {"ok": False, "error": "Invalid module bundle"}
     try:
-        with tempfile.TemporaryDirectory(prefix="dino-") as directory:
-            os.chmod(directory, 0o700)
-            for name, source in modules.items():
-                compile(source, name, "exec")
-                fd = os.open(str(Path(directory) / name), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                with os.fdopen(fd, "w") as stream:
-                    stream.write(source)
-            sys.path.insert(0, directory)
-            try:
-                with contextlib.redirect_stdout(sys.stderr):
-                    from common import DinoError
-                    from controller import dispatch
-                    try:
-                        return {"ok": True, "result": dispatch(bundle.get("request"))}
-                    except DinoError as error:
-                        return {"ok": False, "error": str(error)}
-            finally:
-                sys.path.remove(directory)
+        loader = ModuleBundle(modules)
+        sys.meta_path.insert(0, loader)
+        try:
+            # Accidental library prints are not progress and can contain secrets.
+            with contextlib.redirect_stdout(io.StringIO()):
+                from common import DinoError
+                from controller import dispatch
+                from durable_jobs import DurableJobs
+                try:
+                    return {"ok": True, "result": DurableJobs().execute(bundle.get("request"), dispatch)}
+                except DinoError as error:
+                    return {"ok": False, "error": str(error)}
+        finally:
+            sys.meta_path.remove(loader)
     except Exception:
         return {"ok": False, "error": "Remote controller failed; inspect host and workspace state"}
 

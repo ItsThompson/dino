@@ -7,7 +7,8 @@ import { registerRexHost } from '../connection/register-rex-host.js';
 import { readCachedConnection } from '../connection/connection-state.js';
 import { withStateLock } from '../files/with-state-lock.js';
 import { CancelledError } from '../errors.js';
-import { connectionSchema, RemoteOperation } from '../remote/schemas.js';
+import { activeRebuildResultSchema, connectionSchema, rebuildConnectionSchema, rebuildStatusResultSchema, RebuildStatus, RemoteOperation, type RebuildSnapshot } from '../remote/schemas.js';
+import { formatRebuildProgress } from './format-rebuild-progress.js';
 import { readAuthorizedKey } from './read-authorized-key.js';
 import { collectDeployment } from './collect-deployment.js';
 import type { ServiceDependencies } from './types.js';
@@ -25,6 +26,15 @@ export function createWorkspaceService(deps: ServiceDependencies) {
 
     async rebuild(yes: boolean) {
       const config = await loadConfig(deps.directory, deps.target);
+      const reportActiveRebuild = (snapshot: RebuildSnapshot) => {
+        if (snapshot.target !== config.target || snapshot.instance !== config.instance) {
+          throw new Error('Rebuild record does not match the selected target');
+        }
+        deps.progress(`Target ${config.target} is already rebuilding. ${formatRebuildProgress(snapshot)}`);
+        return { rebuilding: true as const, rebuild: snapshot };
+      };
+      const { rebuild } = rebuildStatusResultSchema.parse(await deps.remote({ operation: RemoteOperation.REBUILD_STATUS, config }));
+      if (rebuild?.status === RebuildStatus.RUNNING) return reportActiveRebuild(rebuild);
       deps.progress('Checking local configuration and credential sources.');
       const [authorizedKey, { nixFiles, configFiles, credentials }] = await Promise.all([
         readAuthorizedKey(config, deps.homeDirectory, deps.directory),
@@ -32,15 +42,29 @@ export function createWorkspaceService(deps: ServiceDependencies) {
       ]);
       await deps.run({ command: 'rex', args: ['version'] });
       deps.progress('Checking Incus ownership and host resources.');
-      await deps.remote({ operation: RemoteOperation.PREFLIGHT, config, authorizedKey, nixFiles, configFiles });
+      const preflight = z.union([activeRebuildResultSchema, z.strictObject({ ready: z.literal(true) })]).parse(
+        await deps.remote({ operation: RemoteOperation.PREFLIGHT, config, authorizedKey, nixFiles, configFiles }),
+      );
+      if ('rebuilding' in preflight) return reportActiveRebuild(preflight.rebuild);
       const warning = `Delete target ${config.target} (${config.host}/${config.instance}) and ALL its code, datasets, checkpoints, Docker images/volumes, databases, history, and sessions? No backup is kept.`;
       deps.progress(warning);
       if (!yes && !await deps.confirm(`Continue with rebuilding target ${config.target} (${config.host}/${config.instance})?`)) throw new CancelledError();
-      deps.progress(`Rebuilding ${config.instance}. A setup failure leaves the workspace unavailable until you retry.`);
-      const connection = connectionSchema.parse(await deps.remote({
+      deps.progress(`Rebuilding ${config.instance}. Use dino --target ${config.target} status to check progress if this connection closes.`);
+      const result = z.union([activeRebuildResultSchema, rebuildConnectionSchema]).parse(await deps.remote({
         operation: RemoteOperation.REBUILD, config, authorizedKey, nixFiles, configFiles, credentials,
-      }));
-      await configureConnection({ directory: deps.directory, homeDirectory: deps.homeDirectory, config, connection });
+      }, event => deps.progress(formatRebuildProgress(event))));
+      if ('rebuilding' in result) return reportActiveRebuild(result.rebuild);
+      const connection = connectionSchema.parse(result);
+      await configureConnection({
+        directory: deps.directory, homeDirectory: deps.homeDirectory, config, connection,
+        validateBeforePublish: async () => {
+          const current = rebuildStatusResultSchema.parse(await deps.remote({ operation: RemoteOperation.REBUILD_STATUS, config })).rebuild;
+          if (current?.runId !== result.runId || current.status !== RebuildStatus.SUCCEEDED
+            || current.target !== config.target || current.instance !== config.instance) {
+            throw new Error(`A newer rebuild replaced this result or the run is no longer successful. Run dino --target ${config.target} status; the saved SSH connection is unchanged.`);
+          }
+        },
+      });
       deps.progress('Checking Rex over the workspace SSH connection.');
       await deps.run({ command: 'rex', args: ['-S', `ssh://${config.ssh.alias}`, 'ls', '--json'], timeoutMs: 30_000 });
       return { ready: true, address: `ssh://${config.ssh.alias}` };

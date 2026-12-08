@@ -17,7 +17,13 @@ describe('CLI entry points', () => {
     expect(reload.options.map(option => option.long)).toEqual(['--force']);
   });
 
-  it('refuses an unattended rebuild without explicit approval before reading credentials or connecting', async () => {
+  it('describes duplicate rebuilds and progress inspection in command help', () => {
+    const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
+    expect(program.commands.find(command => command.name() === 'rebuild')?.description()).toContain('report an active rebuild');
+    expect(program.commands.find(command => command.name() === 'status')?.description()).toContain('rebuild progress');
+  });
+
+  it('requires a target for an unattended rebuild before reading credentials or connecting', async () => {
     const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
     await expect(program.parseAsync(['rebuild'], { from: 'user' })).rejects.toThrow('--target');
   });

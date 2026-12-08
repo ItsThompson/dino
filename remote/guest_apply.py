@@ -13,6 +13,7 @@ from guest_toolbox import Toolbox
 from guest_transaction import ApplyTransaction
 from guest_scripts import PROFILE
 from validation import RESERVED_ENV, validate
+from rebuild_progress import guest_stage
 
 SHELL = "/usr/local/bin/dino-zsh"
 
@@ -100,13 +101,16 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
         os.chown(directory, account.pw_uid, account.pw_gid)
         toolbox = toolbox_factory(account, directory, request["nixFiles"])
         dependencies = PiDependencies(account, directory, request["configFiles"])
+        guest_stage("building-toolbox")
         store = toolbox.prepare()
         shims = ToolShims(account, store, previous.get("toolboxBins", []))
         transaction.toolbox_bins = shims.names
+        guest_stage("installing-pi-dependencies")
         dependencies.prepare(store)
         applied = False
         systemd_reload_attempted = False
         try:
+            guest_stage("applying-configuration")
             result = transaction.commit()
             applied = True
             toolbox.switch()
@@ -114,6 +118,7 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
             dependencies.switch()
             configure_git(root=system_root)
             if request["operation"] == "rebuild":
+                guest_stage("installing-rex")
                 as_user(account, "set -eu; rex terminfo setup; rex server install")
             systemd_reload_attempted = True
             as_user(account, "systemctl --user daemon-reload")

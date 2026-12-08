@@ -15,7 +15,7 @@ dino --target vps repos
 
 `status` returns host and workspace metrics as JSON. Sizes use bytes. It reports the filesystem that holds Incus storage separately from the host root filesystem.
 
-A `null` workspace means that Incus, its managed project, or the configured instance is absent. Status does not require development credentials.
+The `rebuild` field reports the latest rebuild, including its stage, elapsed time, and outcome. While a rebuild runs, status skips workspace inspection and returns `workspace: null`. If inspection fails after a recorded rebuild, status preserves the rebuild outcome and includes `inspectionError`. In that case, workspace state is unknown. Inspection also pauses while another host operation holds the host lock. A `null` workspace alone does not prove that the instance is absent. Status does not require development credentials.
 
 `repos` reports Git repositories beneath the workspace user's `~/code` directory. It does not inventory every repository on the VPS. Keep project checkouts there if you want them listed.
 
@@ -107,13 +107,23 @@ This forwards a web service to your local browser. It does not display a graphic
 dino --target vps rebuild
 ```
 
-Dino validates local inputs before asking for deletion approval. It then verifies host capacity and managed resources again during the remote operation.
+Dino first checks whether the target is already rebuilding. If it is idle, Dino validates local inputs before asking for deletion approval. It verifies host capacity and managed resources again under the host lock before making changes.
 
-The replacement installs the toolbox and Docker, copies local Pi configuration and mapped dotfiles, supplies credentials, and starts Rex. Dino retrieves the new SSH host key through Incus and checks the resulting Rex connection.
+The replacement installs the toolbox and Docker, copies local Pi configuration and mapped dotfiles, supplies credentials, and starts Rex. Dino retrieves the new SSH host key through Incus and checks the resulting Rex connection. Before publishing that key locally, it verifies that the result still belongs to the latest successful rebuild. A delayed client cannot overwrite a newer rebuild's saved connection.
 
 Rebuilding reads uncommitted local configuration. It does not pull your configuration repository or trigger GitHub Actions.
 
 A recognized older Dino policy requires an explicit rebuild for Docker support. Reload, status, doctor, and local migration do not upgrade it. Arbitrary policy drift remains an error.
+
+### Progress and repeated commands
+
+The first invocation follows the rebuild and prints stage changes to stderr. Updates include total elapsed time and time in the current stage. Periodic updates show that the worker remains active; they do not prove that a package download or external command has advanced. Dino does not estimate completion percentages or print raw tool output that could contain credentials. The final JSON result stays on stdout.
+
+While that run remains active, another `dino --target vps rebuild` reports **Target vps is already rebuilding**, its stage, and elapsed time, then exits. It does not queue another rebuild, upload new credentials, or ask for deletion approval. This status check also works without `--yes` in an unattended terminal. The host lock prevents concurrent invocations from both starting a rebuild.
+
+The remote worker continues if the CLI closes or SSH disconnects. Use `dino --target vps status` to inspect the latest run without starting anything. A failed or interrupted run remains visible. An explicit retry must pass the safety checks; unresolved Incus operations block another rebuild.
+
+**After a run finishes, a new approved `rebuild` starts another destructive rebuild.** Repeated requests are deduplicated only while a rebuild is active. Bootstrap, reload, and update fail promptly when another lifecycle operation holds the host lock. If an older controller holds that lock without a progress record, Dino reports the host as busy.
 
 ### What persists
 

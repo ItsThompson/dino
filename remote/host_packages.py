@@ -14,6 +14,7 @@ KEY_URL = "https://pkgs.zabbly.com/key.asc"
 KEY_FINGERPRINT = "4EFC590696CB15B87C73A3AD82CC8797C838DCFD"
 REPOSITORY = "https://pkgs.zabbly.com/incus/lts-6.0"
 HOST_PACKAGES = ("btrfs-progs", "uidmap", "dnsmasq-base", "nftables", "kmod", "apparmor")
+UBUNTU_SUITES = {"24.04": "noble", "26.04": "resolute"}
 GPG_COMMAND = ["gpg", "--no-options", "--batch", "--homedir", "/proc",
                "--no-keyring", "--no-auto-check-trustdb", "--trust-model", "always",
                "--with-colons", "--show-keys"]
@@ -38,9 +39,9 @@ def require_safe_lts_upgrade(version):
         raise DinoError("Incus " + version + " requires a manual supported forward upgrade; refusing an automatic downgrade to LTS 6.0")
 
 
-def _source():
+def _source(suite):
     return ("Enabled: yes\nTypes: deb\nURIs: " + REPOSITORY
-            + "\nSuites: noble\nComponents: main\nArchitectures: amd64\nSigned-By: " + str(KEY_FILE) + "\n")
+            + "\nSuites: " + suite + "\nComponents: main\nArchitectures: amd64\nSigned-By: " + str(KEY_FILE) + "\n")
 
 
 def _validate_key(runner, content):
@@ -58,13 +59,14 @@ def validate_package_source(runner):
                       if "=" in line and not line.startswith("#"))
         values = {key: shlex.split(value)[0] for key, value in fields.items() if value}
     except (OSError, ValueError, IndexError):
-        raise DinoError("Cannot validate Ubuntu 24.04 package support") from None
-    if values.get("ID") != "ubuntu" or values.get("VERSION_ID") != "24.04" or values.get("VERSION_CODENAME") != "noble":
-        raise DinoError("Automatic Incus installation supports only Ubuntu 24.04 (noble)")
+        raise DinoError("Cannot validate Ubuntu package support from /etc/os-release") from None
+    suite = UBUNTU_SUITES.get(values.get("VERSION_ID"))
+    if values.get("ID") != "ubuntu" or suite is None or values.get("VERSION_CODENAME") != suite:
+        raise DinoError("Automatic Incus installation supports only Ubuntu 24.04 (noble) or 26.04 (resolute)")
     if runner.run(["dpkg", "--print-architecture"]).stdout.strip() != "amd64":
         raise DinoError("The approved Incus source supports only Ubuntu amd64 hosts")
     source = managed_content(SOURCE_FILE)
-    if source is not None and source != _source():
+    if source is not None and source != _source(suite):
         raise DinoError("Refusing changed or foreign Incus apt source: " + str(SOURCE_FILE))
     candidates = [SOURCES_LIST, *SOURCES_DIRECTORY.glob("*.list"), *SOURCES_DIRECTORY.glob("*.sources")]
     for path in candidates:
@@ -76,7 +78,7 @@ def validate_package_source(runner):
     key = managed_content(KEY_FILE)
     if key is not None:
         _validate_key(runner, key)
-    return source is not None and key is not None
+    return suite
 
 
 def _installed(runner, package):
@@ -84,7 +86,7 @@ def _installed(runner, package):
     return result.code == 0 and result.stdout.strip() == "ii"
 
 
-def _approved_version(runner):
+def _approved_version(runner, suite):
     result = runner.run(["apt-cache", "madison", "incus"])
     for line in result.stdout.splitlines():
         columns = [part.strip() for part in line.split("|")]
@@ -93,7 +95,7 @@ def _approved_version(runner):
         package, version, origin = columns
         location = origin.split()
         if (package != "incus" or len(location) < 2
-                or location[0].rstrip("/") != REPOSITORY or location[1] != "noble/main"):
+                or location[0].rstrip("/") != REPOSITORY or location[1] != suite + "/main"):
             continue
         if supports_incus_version(version):
             return version
@@ -101,7 +103,7 @@ def _approved_version(runner):
 
 
 def prepare_packages(runner, *, incus_supported):
-    validate_package_source(runner)
+    suite = validate_package_source(runner)
     packages_ready = all(_installed(runner, package) for package in HOST_PACKAGES)
     if packages_ready and incus_supported:
         return
@@ -115,9 +117,10 @@ def prepare_packages(runner, *, incus_supported):
         key = runner.run(["curl", "--fail", "--silent", "--show-error", "--proto", "=https", KEY_URL]).stdout
         _validate_key(runner, key)
         atomic_install(KEY_FILE, key)
-    atomic_install(SOURCE_FILE, _source())
+    atomic_install(SOURCE_FILE, _source(suite))
+    # A scoped refresh must retain Ubuntu's lists for Incus dependencies.
     runner.run(["apt-get", "-o", "Dir::Etc::sourcelist=" + str(SOURCE_FILE),
-                "-o", "Dir::Etc::sourceparts=-", "update"])
-    version = _approved_version(runner)
+                "-o", "Dir::Etc::sourceparts=-", "-o", "APT::Get::List-Cleanup=0", "update"])
+    version = _approved_version(runner, suite)
     runner.run(["apt-get", "install", "-y", "--no-install-recommends",
                 "incus=" + version, "incus-client=" + version])

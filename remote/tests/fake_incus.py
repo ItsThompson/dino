@@ -14,6 +14,9 @@ class FakeRunner:
         self.state = {"pid": 123, "status": "Running", "memory": {"usage": 100}, "disk": {"root": {"usage": 200}},
                       "network": {"eth0": {"addresses": [{"family": "inet", "scope": "global", "address": "10.1.2.3"}]}}}
 
+    def stage(self, stage):
+        pass
+
     def run(self, args, *, input_text=None, **kwargs):
         self.calls.append((list(args), input_text))
         if args == ["incus", "--version"]:

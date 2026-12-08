@@ -1,4 +1,8 @@
+import os
+import tempfile
 import unittest
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -8,10 +12,18 @@ import controller
 from common import DinoError, GIB, Incus, MARKER, OWNER, Result
 from fake_incus import FakeRunner
 from health import require_capacity
-from host import bootstrap
+from host import bootstrap, host_lock
 
 
 class HealthTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        lock = partial(host_lock, directory=Path(temporary.name).resolve(), owner_uid=os.getuid())
+        context = patch("controller.host_lock", new=lock)
+        context.start()
+        self.addCleanup(context.stop)
+
     def read_host_file(self, path, *args, **kwargs):
         if str(path) == "/proc/meminfo":
             return "MemTotal: 8388608 kB\nMemAvailable: 7340032 kB\n"

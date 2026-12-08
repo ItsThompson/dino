@@ -23,7 +23,7 @@ class UpdateLockTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.lock = partial(host.host_lock, directory=Path(directory.name), owner_uid=os.getuid())
+        self.lock = partial(host.host_lock, directory=Path(directory.name).resolve(), owner_uid=os.getuid())
         lock_patch = patch("controller.host_lock", new=self.lock)
         root_patch = patch("os.geteuid", return_value=0)
         lock_patch.start()
@@ -76,8 +76,13 @@ class UpdateLockTests(unittest.TestCase):
             waiter.join(2)
         self.assertFalse(updater.is_alive())
         self.assertFalse(waiter.is_alive())
+        self.assertFalse(acquired.is_set())
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], DinoError)
+        self.assertIn("already running", str(errors[0]))
+        with self.lock():
+            acquired.set()
         self.assertTrue(acquired.is_set())
-        self.assertEqual(errors, [])
 
     def ready_runner(self):
         runner = FakeRunner()

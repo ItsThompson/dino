@@ -7,7 +7,7 @@ from upload_validation import (
     require, validate_files,
 )
 
-OPERATIONS = {"bootstrap", "preflight", "rebuild", "reload", "status", "repos", "doctor", "update"}
+OPERATIONS = {"bootstrap", "preflight", "rebuild", "reload", "status", "rebuild-status", "repos", "doctor", "update"}
 RESERVED_ENV = {
     "HOME", "PATH", "SHELL", "USER", "LOGNAME", "ENV", "BASH_ENV", "IFS",
     "CDPATH", "SHELLOPTS", "BASHOPTS", "NODE_OPTIONS", "NIX_CONFIG",
@@ -24,6 +24,8 @@ def validate(request, *, guest=False):
     require(not set(request) - allowed, "Unknown request fields")
     operation = request.get("operation")
     require(isinstance(operation, str) and operation in OPERATIONS, "Unknown operation")
+    if operation == "rebuild-status":
+        require(set(request) == {"operation", "config"}, "Rebuild status accepts only config")
     config = request.get("config")
     validate_config(config)
     require(type(request.get("force", False)) is bool, "Invalid force flag")
