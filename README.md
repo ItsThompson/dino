@@ -36,7 +36,7 @@ On your local machine:
 
 On each target host:
 
-- Ubuntu 24.04 amd64 with systemd, Python 3, and working SSH access. When installation or upgrade is required, Dino uses the fingerprint-verified Zabbly Incus LTS repository.
+- Ubuntu 24.04 or 26.04 amd64 with systemd, Python 3, and working SSH access. When installation or upgrade is required, Dino uses the fingerprint-verified Zabbly Incus LTS repository for that Ubuntu release.
 - Root access, or passwordless `sudo -n` for administration.
 - Cgroup v2 CPU, memory, and pids controllers, plus Btrfs, unprivileged containers, and enforced AppArmor.
 - Incus 6.0.7 or newer within LTS 6.0, or 6.19 or newer. Releases 6.1 through 6.18 require a manual forward upgrade.
