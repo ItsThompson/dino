@@ -43,13 +43,14 @@ export function createProgram(options: ProgramOptions): Command {
       target = answer;
     }
     resolveTarget(recipe, target);
-    if (!options.interactive && !actionOptions.yes && (action === Action.BOOTSTRAP || action === Action.REBUILD)) {
+    if (!options.interactive && !actionOptions.yes && action === Action.BOOTSTRAP) {
       throw new Error('Destructive or host-changing actions require --yes without an interactive terminal');
     }
     const service = createWorkspaceService({
       directory, target, homeDirectory: options.homeDirectory, environment: process.env,
       run: runProcess, interactive: runInteractive, remote: createRemoteClient(runProcess),
       confirm: async message => {
+        if (!options.interactive) throw new Error('Destructive or host-changing actions require --yes without an interactive terminal');
         const answer = await confirm({ message, initialValue: false });
         if (isCancel(answer)) throw new CancelledError();
         return answer;

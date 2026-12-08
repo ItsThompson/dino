@@ -23,12 +23,20 @@ export async function runProcess(request: ProcessRequest): Promise<ProcessResult
     timer.unref();
     for (const channel of ['stdout', 'stderr'] as const) {
       child[channel].on('data', (chunk: Buffer) => {
+        if (failure) return;
         outputBytes += chunk.length;
         if (outputBytes > 8 * 1024 * 1024) {
           stop(`${basename(request.command)} exceeded the output limit`);
           return;
         }
         chunks[channel].push(chunk);
+        if (channel === 'stderr' && request.onStderr) {
+          try {
+            request.onStderr(chunk);
+          } catch {
+            stop(`${basename(request.command)} stderr callback failed`);
+          }
+        }
       });
     }
     child.stdin.on('error', (error: NodeJS.ErrnoException) => {

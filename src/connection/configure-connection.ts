@@ -13,6 +13,7 @@ export async function configureConnection(options: {
   homeDirectory: string;
   config: Config;
   connection: Connection;
+  validateBeforePublish?: () => Promise<void>;
 }): Promise<void> {
   ConfigSchema.parse(options.config);
   await mkdir(options.directory, { recursive: true });
@@ -53,6 +54,7 @@ export async function configureConnection(options: {
     await writeTargetConnection({
       directory, homeDirectory: options.homeDirectory, config: options.config, connection: options.connection,
       beforePublish: async () => {
+        await options.validateBeforePublish?.();
         await publishConnectionInclude(directory);
         if (!alreadyIncluded) await atomicWrite(globalPath, `${include}\n${existing}`);
       },

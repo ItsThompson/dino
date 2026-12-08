@@ -5,6 +5,8 @@ export interface ProcessRequest {
   environment?: Record<string, string>;
   secrets?: string[];
   timeoutMs?: number;
+  // Raw bytes are internal transport data, never display output.
+  onStderr?: (chunk: Buffer) => void;
 }
 
 export interface ProcessResult {

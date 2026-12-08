@@ -123,7 +123,7 @@ Approve the prompt to install and configure Incus. Bootstrap does not create the
 dino --target vps rebuild
 ```
 
-Approve the prompt. Dino checks local configuration and credential sources, verifies managed Incus resources, and provisions a fresh workspace.
+Approve the prompt. Dino checks local configuration and credential sources, verifies managed Incus resources, and provisions a fresh workspace. It prints live stages and elapsed time. Repeating `rebuild` while that target is rebuilding reports the active run instead of starting another one. See [progress and repeated commands](docs/operations.md#progress-and-repeated-commands).
 
 A successful result includes its SSH address. Dino also verifies that Rex answers through the new SSH connection.
 

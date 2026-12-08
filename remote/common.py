@@ -2,6 +2,8 @@ import json
 import subprocess
 from dataclasses import dataclass
 
+from command_capture import capture
+
 PROJECT = "dino"
 NETWORK = "dino0"
 NIC = "eth0"
@@ -27,16 +29,22 @@ class Result:
 
 
 class Runner:
-    def run(self, args, *, input_text=None, check=True, timeout=1800):
+    def __init__(self, *, lock_fd=None, progress=None):
+        self.lock_fd = lock_fd
+        self.progress = progress or (lambda stage: None)
+
+    def stage(self, stage):
+        self.progress(stage)
+
+    def run(self, args, *, input_text=None, check=True, timeout=1800, guest_progress=False):
         environment = {
             "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "HOME": "/root", "LANG": "C.UTF-8", "DEBIAN_FRONTEND": "noninteractive",
         }
         try:
-            result = subprocess.run(
-                args, input=input_text, text=True, capture_output=True,
-                env=environment, timeout=timeout, check=False,
-            )
+            result = capture(args, input_text=input_text, environment=environment,
+                             timeout=timeout, lock_fd=self.lock_fd,
+                             progress=self.progress if guest_progress else (lambda stage: None))
         except (OSError, subprocess.TimeoutExpired):
             raise DinoError("Command could not complete: " + args[0]) from None
         if check and result.returncode:
@@ -56,13 +64,15 @@ class Incus:
     def __init__(self, runner):
         self.runner = runner
 
-    def api(self, path, *, method="GET", data=None, project=PROJECT):
+    def api(self, path, *, method="GET", data=None, project=PROJECT, raw=False):
         separator = "&" if "?" in path else "?"
         url = path + separator + "project=" + project
         args = ["incus", "--force-local", "query", "--wait", "--request", method]
         if data is not None:
             # Incus 6.0 has no stdin support for query data. Only nonsecret resource metadata uses this path.
             args += ["--data", json.dumps(data)]
+        if raw:
+            args.append("--raw")
         args.append(url)
         result = self.runner.run(args)
         if not result.stdout.strip():
@@ -72,19 +82,21 @@ class Incus:
         except ValueError:
             raise DinoError("Invalid Incus response") from None
 
-    def command(self, *args, input_text=None):
+    def command(self, *args, input_text=None, guest_progress=False):
         return self.runner.run(
-            ["incus", "--force-local", "--project", PROJECT, *args], input_text=input_text
+            ["incus", "--force-local", "--project", PROJECT, *args], input_text=input_text,
+            guest_progress=guest_progress,
         )
 
     def instance(self, name):
         instances = self.api("/1.0/instances?recursion=1")
         return next((item for item in instances if item["name"] == name), None)
 
-    def guest(self, name, script, data=None):
+    def guest(self, name, script, data=None, *, guest_progress=False):
         return self.command(
             "exec", name, "--mode=non-interactive", "--", "python3", "-c", script,
             input_text=json.dumps(data) if data is not None else None,
+            guest_progress=guest_progress,
         )
 
 

@@ -1,4 +1,5 @@
-import subprocess
+import json
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -85,21 +86,17 @@ class InspectionTests(unittest.TestCase):
         self.assertEqual(private_ipv4(state), "10.8.9.10")
 
     def test_command_failure_never_returns_secret_output_or_exception_input(self):
-        completed = subprocess.CompletedProcess(["incus"], 1, stdout="secret", stderr="secret")
-        with patch("subprocess.run", return_value=completed), self.assertRaises(DinoError) as raised:
-            Runner().run(["incus"], input_text="secret")
-        self.assertEqual(str(raised.exception), "Command failed: incus")
-        timeout = subprocess.TimeoutExpired(["incus"], 1, output="secret")
-        with patch("subprocess.run", side_effect=timeout), self.assertRaises(DinoError) as raised:
-            Runner().run(["incus"], input_text="secret")
+        with self.assertRaises(DinoError) as raised:
+            Runner().run([sys.executable, "-c", "import sys; print('secret'); print('secret', file=sys.stderr); sys.exit(1)"], input_text="secret")
+        self.assertEqual(str(raised.exception), "Command failed: " + sys.executable)
+        with self.assertRaises(DinoError) as raised:
+            Runner().run([sys.executable, "-c", "import time; time.sleep(5)"], input_text="secret", timeout=0.05)
         self.assertNotIn("secret", str(raised.exception))
 
     def test_runner_does_not_forward_local_credentials(self):
-        completed = subprocess.CompletedProcess(["true"], 0, stdout="", stderr="")
-        with patch.dict("os.environ", {"LOCAL_SECRET": "not-forwarded"}), patch("subprocess.run", return_value=completed) as execute:
-            Runner().run(["true"])
-        self.assertNotIn("LOCAL_SECRET", execute.call_args.kwargs["env"])
-        self.assertFalse(execute.call_args.kwargs.get("shell", False))
+        with patch.dict("os.environ", {"LOCAL_SECRET": "not-forwarded"}):
+            result = Runner().run([sys.executable, "-c", "import os,json; print(json.dumps(dict(os.environ)))"])
+        self.assertNotIn("LOCAL_SECRET", json.loads(result.stdout))
 
 
 if __name__ == "__main__":

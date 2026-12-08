@@ -40,6 +40,7 @@ def resolve_image(incus, reference):
 def rebuild(incus, request):
     config = request["config"]
     preflight(incus, config, allow_previous=True)
+    incus.runner.stage("fetching-image")
     image = resolve_image(incus, config["image"])
     fingerprint = image.get("fingerprint", "")
     if not re.fullmatch(r"[a-f0-9]{64}", fingerprint):
@@ -48,6 +49,7 @@ def rebuild(incus, request):
     name = config["instance"]
     preflight(incus, config, allow_previous=True)
     if incus.instance(name) is not None:
+        incus.runner.stage("deleting-workspace")
         incus.command("delete", name, "--force")
     try:
         return provision_replacement(incus, request, fingerprint)
@@ -58,11 +60,17 @@ def rebuild(incus, request):
 def provision_replacement(incus, request, fingerprint):
     config = request["config"]
     name = config["instance"]
+    incus.runner.stage("configuring-policy")
     upgrade_after_deletion(incus, config)
+    incus.runner.stage("creating-workspace")
     incus.command("init", fingerprint, name, "--profile", PROFILE, "--config", MARKER + "=" + OWNER)
+    incus.runner.stage("starting-workspace")
     incus.command("start", name)
+    incus.runner.stage("waiting-network")
     address = await_address(incus, name)
+    incus.runner.stage("checking-confinement")
     require_confinement(incus, config)
+    incus.runner.stage("installing-packages")
     incus.command("exec", name, "--env", "DEBIAN_FRONTEND=noninteractive", "--", "apt-get", "update")
     incus.command("exec", name, "--env", "DEBIAN_FRONTEND=noninteractive", "--", "apt-get", "install", "-y", "--no-install-recommends", "sudo", "openssh-server", "curl", "ca-certificates", "xz-utils", "git", "python3-minimal", "dbus-user-session", "docker.io", "apparmor", "gnupg")
     payload = {
@@ -71,7 +79,9 @@ def provision_replacement(incus, request, fingerprint):
         "readinessScript": READINESS,
     }
     apply_guest(incus, name, payload)
+    incus.runner.stage("checking-readiness")
     require_readiness(incus, config)
+    incus.runner.stage("publishing-connection")
     key_script = "from pathlib import Path; print(Path('/etc/ssh/ssh_host_ed25519_key.pub').read_text().strip())"
     host_key = incus.guest(name, key_script).stdout.strip()
     if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/]+={0,2}(?: [^\r\n]*)?", host_key):

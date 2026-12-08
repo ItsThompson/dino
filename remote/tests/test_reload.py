@@ -21,7 +21,7 @@ class ReloadTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.lock = partial(host.host_lock, directory=Path(temporary.name), owner_uid=os.getuid())
+        self.lock = partial(host.host_lock, directory=Path(temporary.name).resolve(), owner_uid=os.getuid())
         read_text = Path.read_text
         def host_file(path, *args, **kwargs):
             if str(path).startswith(("/proc/", "/sys/")):

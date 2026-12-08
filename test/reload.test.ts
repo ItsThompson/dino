@@ -2,10 +2,11 @@ import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createWorkspaceService } from '../src/service/create-workspace-service.js';
-import { RemoteOperation, type RemoteRequest } from '../src/remote/schemas.js';
+import { ProgressStage, RebuildStatus, RemoteOperation, type RemoteRequest } from '../src/remote/schemas.js';
 import { loadRecipe } from '../src/config/load-config.js';
 import { createWorkspaceFixture } from './helpers/create-workspace-fixture.js';
 import { readPublishedConnection } from './helpers/read-published-connection.js';
+import { createRebuildSnapshot } from './helpers/create-rebuild-snapshot.js';
 
 const directories: string[] = [];
 afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
@@ -75,14 +76,18 @@ describe('reload existing workspaces', () => {
       run: async () => ({ stdout: '', stderr: '' }), interactive: async () => {},
       remote: async request => {
         calls.push(request);
-        if (request.operation === RemoteOperation.PREFLIGHT) return {};
-        return { ipv4: '10.93.0.2', hostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEhost' };
+        if (request.operation === RemoteOperation.REBUILD_STATUS) {
+          return { rebuild: calls.some(call => call.operation === RemoteOperation.REBUILD)
+            ? createRebuildSnapshot({ status: RebuildStatus.SUCCEEDED, stage: ProgressStage.COMPLETE }) : null };
+        }
+        if (request.operation === RemoteOperation.PREFLIGHT) return { ready: true };
+        return { ipv4: '10.93.0.2', hostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEhost', runId: 'a'.repeat(32) };
       },
       confirm: async () => true, progress: () => {},
     });
     await service.rebuild(true);
-    expect(calls[1]?.credentials?.environment).toEqual({ GH_TOKEN: 'relative-local-secret' });
-    expect(calls[1]?.authorizedKey).toBe((await readFile(join(fixture.home, '.ssh/key.pub'), 'utf8')).trim());
+    expect(calls[2]?.credentials?.environment).toEqual({ GH_TOKEN: 'relative-local-secret' });
+    expect(calls[2]?.authorizedKey).toBe((await readFile(join(fixture.home, '.ssh/key.pub'), 'utf8')).trim());
     expect((await readPublishedConnection(fixture.directory, 'vps')).sshConfig).toContain(join(fixture.home, '.ssh/key'));
   });
 });

@@ -9,6 +9,7 @@ from guest_fs import safe_write
 from guest_docker import configure_docker
 from guest_runtime import as_user, command
 from validation import validate
+from rebuild_progress import guest_stage
 
 
 def configure_user(request):
@@ -51,7 +52,9 @@ def main():
         validate(request, guest=True)
         if request["operation"] == "rebuild":
             account = configure_user(request)
+            guest_stage("configuring-docker")
             configure_docker(request["config"])
+            guest_stage("installing-nix")
             as_user(account, request["installScript"])
         else:
             account = pwd.getpwnam(request["config"]["user"])
@@ -62,6 +65,7 @@ def main():
             home = Path(account.pw_dir)
             (home / "code").mkdir(mode=0o755, exist_ok=True)
             os.chown(home / "code", account.pw_uid, account.pw_gid)
+            guest_stage("checking-readiness")
             as_user(account, request["readinessScript"])
             command(["systemctl", "enable", "--now", "ssh"])
         print(json.dumps(result))

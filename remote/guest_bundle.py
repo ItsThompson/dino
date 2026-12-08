@@ -1,17 +1,17 @@
+import importlib.util
 import json
-from pathlib import Path
 
 from common import DinoError
 
 GUEST_MODULES = (
     "common", "upload_validation", "resolved_config", "validation", "guest_scripts", "guest_fs", "guest_manifest",
-    "runtime_assets", "guest_docker",
+    "runtime_assets", "guest_docker", "command_capture", "rebuild_progress",
     "guest_transaction", "guest_runtime", "guest_dependencies", "guest_toolbox", "guest_shims", "guest_apply", "guest",
 )
 
 
 def guest_source():
-    sources = {name: Path(__file__).with_name(name + ".py").read_text() for name in GUEST_MODULES}
+    sources = {name: importlib.util.find_spec(name).loader.get_source(name) for name in GUEST_MODULES}
     return "sources = " + repr(sources) + '''
 import importlib.abc, importlib.util, sys
 class Bundle(importlib.abc.MetaPathFinder, importlib.abc.Loader):
@@ -30,7 +30,7 @@ sys.exit(guest.main())
 
 
 def apply_guest(incus, name, request):
-    result = incus.guest(name, guest_source(), request)
+    result = incus.guest(name, guest_source(), request, guest_progress=True)
     try:
         response = json.loads(result.stdout)
         if not isinstance(response, dict):
