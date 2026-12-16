@@ -1,38 +1,69 @@
-import { realpath } from 'node:fs/promises';
 import { collectConfigFiles } from '../config/collect-config-files.js';
 import { collectNixFiles } from '../config/collect-nix-files.js';
-import { collectSensitiveSources } from '../config/collect-sensitive-sources.js';
+import { resolveCollectionContext } from '../config/collect-sensitive-sources.js';
 import { resolveCredentials } from '../config/resolve-credentials.js';
-import type { Config } from '../config/schemas.js';
+import type { Config, ConfigFile, NixFile, ResolvedCredentials } from '../config/schemas.js';
 import type { ReloadSelection } from '../remote/schemas.js';
-import type { ServiceDependencies } from './types.js';
 
-export async function collectDeployment(config: Config, deps: ServiceDependencies, selection?: ReloadSelection) {
-  if (selection) {
-    if (!selection.files.length && !selection.toolbox) throw new Error('Select at least one file or the toolbox');
-    const [nixFiles, configFiles] = await Promise.all([
-      selection.toolbox ? collectSelectedToolbox(config, deps) : [],
-      collectConfigFiles(config, deps.directory, deps.homeDirectory, selection.files),
-    ]);
-    return {
-      selection: { files: configFiles.map(file => file.destination), toolbox: selection.toolbox },
-      nixFiles, configFiles, credentials: { files: [], environment: {} },
-    };
-  }
+export interface DeploymentInputs {
+  directory: string;
+  homeDirectory: string;
+  environment: NodeJS.ProcessEnv;
+  run: (command: string, args: string[]) => Promise<string>;
+}
+
+export interface FullDeployment {
+  nixFiles: NixFile[];
+  configFiles: ConfigFile[];
+  credentials: ResolvedCredentials;
+}
+
+export interface SelectiveReloadDeployment extends FullDeployment {
+  selection: ReloadSelection;
+}
+
+export async function collectFullDeployment(config: Config, inputs: DeploymentInputs): Promise<FullDeployment> {
+  const context = await resolveCollectionContext(config, inputs.directory, inputs.homeDirectory);
   const [nixFiles, configFiles, credentials] = await Promise.all([
-    collectNixFiles(deps.directory),
-    collectConfigFiles(config, deps.directory, deps.homeDirectory),
+    collectNixFiles(context.canonicalDirectory, context.sensitiveSources),
+    collectConfigFiles(config, inputs.directory, inputs.homeDirectory, { context }),
     resolveCredentials(config, {
-      homeDirectory: deps.homeDirectory,
-      environment: deps.environment,
-      run: async (command, args) => (await deps.run({ command, args })).stdout,
-    }, deps.directory),
+      homeDirectory: context.canonicalHome,
+      environment: inputs.environment,
+      run: inputs.run,
+    }, context.canonicalDirectory),
   ]);
   return { nixFiles, configFiles, credentials };
 }
 
-async function collectSelectedToolbox(config: Config, deps: ServiceDependencies) {
-  const directory = await realpath(deps.directory);
-  const sensitive = await collectSensitiveSources(config, directory, deps.homeDirectory);
-  return collectNixFiles(directory, sensitive);
+export async function collectSelectiveReload(
+  config: Config,
+  inputs: Pick<DeploymentInputs, 'directory' | 'homeDirectory'>,
+  selection: ReloadSelection,
+): Promise<SelectiveReloadDeployment> {
+  if (!selection.files.length && !selection.toolbox) {
+    throw new Error('Select at least one file or the toolbox');
+  }
+  const context = await resolveCollectionContext(config, inputs.directory, inputs.homeDirectory);
+  const [nixFiles, configFiles] = await Promise.all([
+    selection.toolbox ? collectNixFiles(context.canonicalDirectory, context.sensitiveSources) : [],
+    collectConfigFiles(config, inputs.directory, inputs.homeDirectory, {
+      destinations: selection.files,
+      context,
+    }),
+  ]);
+  return {
+    selection: { files: configFiles.map(file => file.destination), toolbox: selection.toolbox },
+    nixFiles,
+    configFiles,
+    credentials: { files: [], environment: {} },
+  };
+}
+
+export async function collectNixToolbox(
+  config: Config,
+  inputs: Pick<DeploymentInputs, 'directory' | 'homeDirectory'>,
+): Promise<NixFile[]> {
+  const context = await resolveCollectionContext(config, inputs.directory, inputs.homeDirectory);
+  return collectNixFiles(context.canonicalDirectory, context.sensitiveSources);
 }

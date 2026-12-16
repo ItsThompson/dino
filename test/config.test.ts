@@ -35,12 +35,18 @@ describe('configuration validation', () => {
 
   it.each([
     { host: '-oProxyCommand=attack' },
+    { host: '_host' },
+    { host: '.host' },
+    { host: '@host' },
+    { host: ':host' },
     { host: 'host\nProxyCommand attack' },
     { host: 'host\n' },
     { instance: 'workspace\n' },
     { user: 'dev\n' },
     { ssh: { publicKey: '~/key', identityFile: '~/key', alias: 'workspace\n' } },
     { credentials: { environment: { TOKEN: { type: 'env', name: 'TOKEN\n' } } } },
+    { credentials: { environment: { TOKEN: { type: 'env', name: 'token' } } } },
+    { credentials: { environment: { TOKEN: { type: 'env', name: '_TOKEN' } } } },
     { credentials: { environment: { 'TOKEN\n': { type: 'env', name: 'TOKEN' } } } },
     { user: 'root' },
     { user: 'dev;id' },
@@ -93,7 +99,19 @@ describe('configuration validation', () => {
     [{ source: '~/one', destination: '.zshenv' }],
     [{ source: '~/one', destination: '.ssh/authorized_keys' }],
     [{ source: '~/one', destination: 'repo/.git/config' }],
+    [{ source: '~/one', destination: '.pi/.env' }],
+    [{ source: '~/one', destination: '.pi/agent/auth.json' }],
+    [{ source: '~/one', destination: '.pi/agent/mcp-auth.json' }],
   ])('rejects duplicate, overlapping, reserved, and unsafe mappings: %j', (...files) => {
+    expect(ConfigSchema.safeParse({ ...input, files }).success).toBe(false);
+  });
+
+  it('rejects config.files exceeding 10000 mappings', () => {
+    const files = Array.from({ length: 10_001 }, (_, index) => ({
+      source: '~/source',
+      destination: `.config/item-${index}`,
+      exclude: [],
+    }));
     expect(ConfigSchema.safeParse({ ...input, files }).success).toBe(false);
   });
 
@@ -121,8 +139,8 @@ describe('configuration validation', () => {
     expect(ConfigSchema.safeParse({ ...input, credentials: { files: [{ source: { type: 'env', name: 'TOKEN' }, destination }] } }).success).toBe(false);
   });
 
-  it('permits an explicit Pi auth file reference', () => {
-    expect(ConfigSchema.safeParse({ ...input, credentials: { files: [{ source: { type: 'file', path: '~/.pi/agent/auth.json' }, destination: '.pi/agent/auth.json' }] } }).success).toBe(true);
+  it.each(['.pi/.env', '.pi/agent/auth.json', '.pi/agent/mcp-auth.json'])('permits an explicit Pi credential file reference for %s', (destination) => {
+    expect(ConfigSchema.safeParse({ ...input, credentials: { files: [{ source: { type: 'file', path: `~/${destination}` }, destination }] } }).success).toBe(true);
   });
 
   it('rejects an environment key that the schema library otherwise discards', () => {
@@ -192,7 +210,7 @@ describe('configuration initialization', () => {
 
   it('rejects invalid options before creating files', async () => {
     const directory = await temporaryDirectory();
-    await expect(initializeConfig(directory, { ...options, host: '-host' })).rejects.toThrow();
+    await expect(initializeConfig(directory, { ...options, host: '-host' })).rejects.toThrow('Invalid initialization options');
     expect(await readdir(directory)).toEqual([]);
   });
   it('creates a usable pinned workspace with credential references, not credential values', async () => {

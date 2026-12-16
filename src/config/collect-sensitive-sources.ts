@@ -2,6 +2,12 @@ import { realpath } from 'node:fs/promises';
 import { expandHome } from '../files/expand-home.js';
 import type { Config } from './schemas.js';
 
+export interface CollectionContext {
+  canonicalDirectory: string;
+  canonicalHome: string;
+  sensitiveSources: ReadonlySet<string>;
+}
+
 export async function collectSensitiveSources(config: Config, directory: string, homeDirectory: string): Promise<Set<string>> {
   const sources = [
     ...Object.values(config.credentials.environment),
@@ -18,4 +24,17 @@ export async function collectSensitiveSources(config: Config, directory: string,
     }
   }));
   return new Set(resolved);
+}
+
+export async function resolveCollectionContext(
+  config: Config,
+  directory: string,
+  homeDirectory: string,
+): Promise<CollectionContext> {
+  const [canonicalDirectory, canonicalHome] = await Promise.all([
+    realpath(directory),
+    realpath(homeDirectory),
+  ]);
+  const sensitiveSources = await collectSensitiveSources(config, canonicalDirectory, canonicalHome);
+  return { canonicalDirectory, canonicalHome, sensitiveSources };
 }
