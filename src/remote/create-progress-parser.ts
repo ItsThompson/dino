@@ -1,6 +1,7 @@
 import { progressEventSchema, type ProgressEvent } from './schemas.js';
 
 const MAX_FRAME_BYTES = 4_096;
+const NEWLINE_BYTE = 0x0a;
 
 export function createProgressParser(onProgress: (event: ProgressEvent) => void) {
   let pending: Buffer = Buffer.alloc(0);
@@ -28,7 +29,7 @@ export function createProgressParser(onProgress: (event: ProgressEvent) => void)
     write(chunk: Buffer) {
       let offset = 0;
       while (offset < chunk.length) {
-        const newline = chunk.indexOf(10, offset);
+        const newline = chunk.indexOf(NEWLINE_BYTE, offset);
         const end = newline < 0 ? chunk.length : newline;
         const segment = chunk.subarray(offset, end);
         if (!droppingFrame && pending.length + segment.length > MAX_FRAME_BYTES) {
