@@ -6,7 +6,7 @@ from pathlib import Path
 from common import RollbackError
 from guest_dependencies import PiDependencies
 from guest_fs import SafeTree
-from guest_manifest import MANIFEST, load_manifest
+from guest_manifest import MANIFEST, parse_manifest
 from guest_runtime import as_user, command, environment_files, managed_environment_keys
 from guest_shims import ToolShims
 from guest_toolbox import Toolbox
@@ -58,14 +58,27 @@ def apply(account, request, *, workspace="/opt/dino/workspace", toolbox_factory=
     validate(request, guest=True)
     tree = SafeTree(account.pw_dir, account.pw_uid, account.pw_gid)
     with tree.lock(".config/dino/apply.lock"):
-        return _apply(account, request, workspace, toolbox_factory, system_root)
+        selection = request.get("selection")
+        if selection is not None:
+            transaction = ApplyTransaction(tree.root, workspace, tree.uid, tree.gid, request)
+            message = "Applied selection. Run Pi /reload yourself if needed; existing sessions stay running."
+        else:
+            transaction = full_transaction(tree, workspace, request)
+            message = "Applied. Open new shells for environment changes. Run Pi /reload yourself for configuration changes. Reinstall or restart Rex manually if needed; existing sessions stay running."
+        transaction.precheck()
+        if selection is None or selection["toolbox"]:
+            result = apply_toolbox(account, tree, transaction, request, toolbox_factory, system_root)
+        else:
+            guest_stage("applying-configuration")
+            result = transaction.commit()
+        return {**result, "restartRequired": True, "message": message}
 
 
-def _apply(account, request, workspace, toolbox_factory, system_root):
-    home = Path(account.pw_dir)
-    tree = SafeTree(home, account.pw_uid, account.pw_gid)
-    previous = load_manifest(tree)
-    if tree.read(MANIFEST) is None:
+def full_transaction(tree, workspace, request):
+    home = tree.root
+    previous = parse_manifest(tree.read(MANIFEST))
+    # File-only adoption leaves legacy environment keys for the first full apply.
+    if "environmentKeys" not in previous:
         legacy = tree.read(".config/dino/environment")
         if legacy is not None:
             try:
@@ -87,35 +100,42 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
         ".config/dino/profile": (PROFILE.encode(), 0o644),
         ".config/systemd/user/rex.service.d/dino.conf": (dropin.encode(), 0o644),
     }
-    transaction = ApplyTransaction(home, workspace, account.pw_uid, account.pw_gid, request, generated=generated, secret_generated={
+    transaction = ApplyTransaction(home, workspace, tree.uid, tree.gid, request, generated=generated, secret_generated={
         ".config/dino/environment": exports.encode(), ".config/dino/systemd-environment": systemd.encode(),
     })
     transaction.previous["environmentKeys"] = previous.get("environmentKeys", [])
-    transaction.precheck()
+    return transaction
+
+
+def apply_toolbox(account, tree, transaction, request, toolbox_factory, system_root):
     with tree.parent(".config/dino/staging", create=True):
         pass
-    directory = tempfile.mkdtemp(prefix="staging-", dir=home / ".config/dino")
+    directory = tempfile.mkdtemp(prefix="staging-", dir=tree.root / ".config/dino")
     keep_recovery = False
     try:
         os.chmod(directory, 0o700)
         os.chown(directory, account.pw_uid, account.pw_gid)
         toolbox = toolbox_factory(account, directory, request["nixFiles"])
-        dependencies = PiDependencies(account, directory, request["configFiles"])
+        dependencies = None if transaction.selective else PiDependencies(account, directory, request["configFiles"])
         guest_stage("building-toolbox")
         store = toolbox.prepare()
-        shims = ToolShims(account, store, previous.get("toolboxBins", []))
+        shims = ToolShims(account, store, transaction.toolbox_bins)
         transaction.toolbox_bins = shims.names
-        guest_stage("installing-pi-dependencies")
-        dependencies.prepare(store)
+        components = [toolbox, shims]
+        if dependencies is not None:
+            guest_stage("installing-pi-dependencies")
+            dependencies.prepare(store)
+            components.append(dependencies)
         applied = False
         systemd_reload_attempted = False
         try:
             guest_stage("applying-configuration")
             result = transaction.commit()
             applied = True
-            toolbox.switch()
-            shims.switch()
-            dependencies.switch()
+            for component in components:
+                component.switch()
+            if transaction.selective:
+                return result
             configure_git(root=system_root)
             if request["operation"] == "rebuild":
                 guest_stage("installing-rex")
@@ -128,7 +148,8 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
                 as_user(account, "systemctl --user enable rex.service")
         except Exception as error:
             incomplete = isinstance(error, RollbackError)
-            for rollback in [dependencies.rollback, shims.rollback, toolbox.rollback] + ([transaction.rollback] if applied else []):
+            rollbacks = [component.rollback for component in reversed(components)]
+            for rollback in rollbacks + ([transaction.rollback] if applied else []):
                 try:
                     rollback()
                 except Exception:
@@ -145,7 +166,4 @@ def _apply(account, request, workspace, toolbox_factory, system_root):
     finally:
         if not keep_recovery:
             shutil.rmtree(directory)
-    return {
-        **result, "restartRequired": True,
-        "message": "Applied. Open new shells for environment changes. Run Pi /reload yourself for configuration changes. Reinstall or restart Rex manually if needed; existing sessions stay running.",
-    }
+    return result

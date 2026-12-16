@@ -7,7 +7,7 @@ import { registerRexHost } from '../connection/register-rex-host.js';
 import { readCachedConnection } from '../connection/connection-state.js';
 import { withStateLock } from '../files/with-state-lock.js';
 import { CancelledError } from '../errors.js';
-import { activeRebuildResultSchema, connectionSchema, rebuildConnectionSchema, rebuildStatusResultSchema, RebuildStatus, RemoteOperation, type RebuildSnapshot } from '../remote/schemas.js';
+import { activeRebuildResultSchema, connectionSchema, rebuildConnectionSchema, rebuildStatusResultSchema, RebuildStatus, RemoteOperation, type RebuildSnapshot, type ReloadSelection } from '../remote/schemas.js';
 import { formatRebuildProgress } from './format-rebuild-progress.js';
 import { readAuthorizedKey } from './read-authorized-key.js';
 import { collectDeployment } from './collect-deployment.js';
@@ -70,10 +70,10 @@ export function createWorkspaceService(deps: ServiceDependencies) {
       return { ready: true, address: `ssh://${config.ssh.alias}` };
     },
 
-    async reload(force = false) {
+    async reload(force = false, selection?: ReloadSelection) {
       const config = await loadConfig(deps.directory, deps.target);
-      deps.progress('Checking local toolbox, configuration, and credential sources.');
-      const deployment = await collectDeployment(config, deps);
+      deps.progress(selection ? 'Collecting selected reload inputs.' : 'Checking local toolbox, configuration, and credential sources.');
+      const deployment = await collectDeployment(config, deps, selection);
       deps.progress('Reloading the existing workspace without deleting code or restarting services.');
       return deps.remote({ operation: RemoteOperation.RELOAD, config, ...deployment, force });
     },

@@ -134,6 +134,19 @@ class TransactionTests(unittest.TestCase):
             transaction.commit()
         self.assertFalse((self.home / "b").exists())
 
+    def test_rechecks_the_manifest_used_to_plan_the_apply(self):
+        first = self.transaction([upload("first")])
+        second = self.transaction([upload("second")])
+        first.precheck()
+        first.commit()
+        manifest = self.home / ".config/dino/manifest.json"
+        baseline = manifest.read_bytes()
+        with self.assertRaisesRegex(ValueError, "Manifest changed"):
+            second.precheck()
+            second.commit()
+        self.assertFalse((self.home / "second").exists())
+        self.assertEqual(manifest.read_bytes(), baseline)
+
     def test_rolls_back_files_secrets_and_manifest_after_write_failure(self):
         first = self.transaction([upload("a", b"old")], {"files": [upload(".pi/.env", b"old-secret")]})
         first.precheck()

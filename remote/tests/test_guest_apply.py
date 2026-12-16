@@ -457,6 +457,167 @@ class ApplyTests(unittest.TestCase):
         manifest = json.loads((state / "manifest.json").read_text())
         self.assertEqual(manifest["environmentKeys"], ["CURRENT_TOKEN", "OLD_TOKEN"])
 
+    def selected(self, files, *, toolbox=False):
+        payload = self.payload()
+        payload["configFiles"] = files
+        payload["selection"] = {"files": [item["destination"] for item in files], "toolbox": toolbox}
+        if not toolbox:
+            payload["nixFiles"] = []
+        return payload
+
+    def test_selected_viewer_and_toolbox_preserve_unselected_state_and_later_lockfile_conflict(self):
+        viewer = ".config/nvim/lua/viewer.lua"
+        lock = ".config/nvim/lazy-lock.json"
+        secret = ".pi/agent/auth.json"
+        payload = self.payload()
+        payload["configFiles"] = [upload(viewer, b"old viewer"), upload(lock, b"old lock"), upload(".zshrc")]
+        payload["nixFiles"].append({"path": "old.nix", "content": "e30="})
+        payload["credentials"] = {"environment": {"TOKEN": "secret"}, "files": [credential_upload(secret, b"auth")]}
+        self.apply(payload)
+        manifest = self.home / ".config/dino/manifest.json"
+        baseline = json.loads(manifest.read_text())
+        (self.home / lock).write_bytes(b"server lock")
+        (self.home / ".zshrc").write_bytes(b"server shell config")
+        # Reading any of these paths through SafeTree would fail.
+        for path in [self.home / secret, self.home / ".config/dino/environment", self.home / ".config/dino/profile", self.workspace / "old.nix"]:
+            path.unlink()
+            path.symlink_to(self.root / "absent")
+        (self.store / "bin/fancy-cat").symlink_to(self.store / "bin/git")
+        self.calls.clear()
+        selected = self.selected([upload(viewer, b"new viewer")], toolbox=True)
+        selected["nixFiles"][1]["content"] = "bmV3"
+        self.apply(selected)
+        self.assertTrue((self.home / ".local/bin/fancy-cat").is_symlink())
+        self.assertEqual((self.workspace / "flake.lock").read_bytes(), b"new")
+        self.assertEqual((self.home / viewer).read_bytes(), b"new viewer")
+        self.assertEqual((self.home / ".zshrc").read_bytes(), b"server shell config")
+        updated = json.loads(manifest.read_text())
+        self.assertNotEqual(updated["files"]["home:" + viewer], baseline["files"]["home:" + viewer])
+        baseline["files"]["home:" + viewer] = updated["files"]["home:" + viewer]
+        baseline["files"]["nix:flake.lock"] = updated["files"]["nix:flake.lock"]
+        baseline["toolboxBins"] = sorted([*baseline["toolboxBins"], "fancy-cat"])
+        self.assertEqual(updated, baseline)
+
+        self.calls.clear()
+        next_reload = self.selected([upload(lock, b"local lock")])
+        with self.assertRaisesRegex(ValueError, "Server edits.*lazy-lock"):
+            self.apply(next_reload)
+        self.assertEqual((self.home / lock).read_bytes(), b"server lock")
+        self.assertEqual(json.loads(manifest.read_text()), updated)
+        next_reload["force"] = True
+        result = self.apply(next_reload)
+        self.assertEqual((self.home / result["backup"] / "home" / lock).read_bytes(), b"server lock")
+        self.assertEqual((self.home / lock).read_bytes(), b"local lock")
+        self.assertEqual(self.calls, [])
+
+    def test_selected_package_manifest_skips_runtime_and_defers_legacy_environment_adoption(self):
+        state = self.home / ".config/dino"
+        state.mkdir(parents=True)
+        legacy = state / "environment"
+        legacy.symlink_to(self.root / "absent")
+        package = upload(".pi/agent/package.json", b'{"dependencies":{"example":"1.0.0"}}')
+        self.apply(self.selected([package]))
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.home / ".pi/agent/node_modules").exists())
+        self.assertTrue(legacy.is_symlink())
+        self.assertFalse((self.system / "etc/gitconfig.dino").exists())
+        legacy.unlink()
+        legacy.write_text("export OLD_TOKEN=legacy\n")
+        self.apply(self.payload())
+        self.assertIn("unset OLD_TOKEN", legacy.read_text())
+
+    def test_selected_switch_failure_restores_toolbox_files_shims_and_manifest(self):
+        payload = self.payload()
+        payload["configFiles"] = [upload("viewer", b"old")]
+        self.apply(payload)
+        original = self.store
+        self.store = self.store_root / "new-toolbox"
+        (self.store / "bin").mkdir(parents=True)
+        for name in [*REQUIRED_TOOLS, "adding", "failing"]:
+            (self.store / "bin" / name).symlink_to(original / "bin/git")
+        manifest = self.home / ".config/dino/manifest.json"
+        before = manifest.read_bytes()
+        selected = self.selected([upload("viewer", b"new")], toolbox=True)
+        selected["nixFiles"][1]["content"] = "bmV3"
+        replace = os.replace
+
+        def fail_shim(source, destination, **options):
+            if destination == "failing":
+                raise OSError("shim write failed")
+            return replace(source, destination, **options)
+
+        with patch("os.replace", side_effect=fail_shim), self.assertRaisesRegex(OSError, "shim write failed"):
+            self.apply(selected)
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual((self.home / "viewer").read_bytes(), b"old")
+        self.assertEqual((self.workspace / "flake.lock").read_bytes(), b"{}")
+        self.assertEqual((self.home / ".local/state/dino/toolbox").resolve(), original)
+        self.assertFalse((self.home / ".local/bin/adding").is_symlink())
+        self.assertFalse((self.home / ".local/bin/failing").is_symlink())
+
+    def test_files_only_write_failure_restores_earlier_writes_and_manifest(self):
+        self.apply(self.selected([upload("first", b"old")]))
+        manifest = self.home / ".config/dino/manifest.json"
+        before = manifest.read_bytes()
+        replace = os.replace
+
+        def fail_new_file(source, destination, **options):
+            if destination == "second":
+                raise OSError("disk full")
+            return replace(source, destination, **options)
+
+        selected = self.selected([upload("first", b"new"), upload("second")])
+        with patch("os.replace", side_effect=fail_new_file), self.assertRaisesRegex(OSError, "disk full"):
+            self.apply(selected)
+        self.assertEqual((self.home / "first").read_bytes(), b"old")
+        self.assertFalse((self.home / "second").exists())
+        self.assertEqual(manifest.read_bytes(), before)
+        self.assertEqual(self.calls, [])
+
+    def test_toolbox_only_checks_workspace_files_before_build(self):
+        self.apply(self.payload())
+        lock = self.workspace / "flake.lock"
+        lock.write_bytes(b"server")
+        self.calls.clear()
+        selected = self.selected([], toolbox=True)
+        with self.assertRaisesRegex(ValueError, "Server edits.*nix:flake.lock"):
+            self.apply(selected)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(lock.read_bytes(), b"server")
+        selected["force"] = True
+        result = self.apply(selected)
+        self.assertEqual((self.home / result["backup"] / "nix/flake.lock").read_bytes(), b"server")
+        self.assertEqual(lock.read_bytes(), b"{}")
+
+    def test_selected_file_conflicts_on_server_deletion_but_skips_matching_contents_and_mode(self):
+        selected = self.selected([upload("viewer", b"old")])
+        self.apply(selected)
+        path = self.home / "viewer"
+        path.unlink()
+        selected["configFiles"] = [upload("viewer", b"new", 0o755)]
+        with self.assertRaisesRegex(ValueError, "Server edits.*viewer"):
+            self.apply(selected)
+        self.assertFalse(path.exists())
+        path.write_bytes(b"new")
+        path.chmod(0o755)
+        self.assertEqual(self.apply(selected)["changedFiles"], 0)
+        self.assertEqual(self.calls, [])
+
+    def test_selected_file_cannot_overlap_an_unselected_baseline_after_server_deletion(self):
+        self.apply(self.selected([upload("parent")]))
+        (self.home / "parent").unlink()
+        selected = self.selected([upload("parent/child")])
+        selected["force"] = True
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            self.apply(selected)
+        self.assertFalse((self.home / "parent").exists())
+        self.apply(self.selected([upload("nested/ordinary")]))
+        (self.home / "nested/ordinary").unlink()
+        (self.home / "nested").rmdir()
+        with self.assertRaisesRegex(ValueError, "overlap"):
+            self.apply(self.selected([upload("nested")]))
+        self.assertFalse((self.home / "nested").exists())
+
     def test_whole_transaction_conflict_is_checked_before_building(self):
         (self.home / ".zshrc").write_text("server edit")
         payload = self.payload()

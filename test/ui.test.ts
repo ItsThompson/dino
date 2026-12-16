@@ -8,13 +8,17 @@ describe('CLI entry points', () => {
     expect(program.commands.map(command => command.name()).sort()).toEqual(actions.map(action => action.value).sort());
   });
 
-  it('exposes local Pi sources and a force option for non-destructive reloads', () => {
+  it('exposes local Pi sources and explains full and selective reloads', () => {
     const program = createProgram({ homeDirectory: '/tmp/dino-test-home', version: '0.1.0', interactive: false });
     const init = program.commands.find(command => command.name() === 'init')!;
     const reload = program.commands.find(command => command.name() === 'reload')!;
     expect(init.options.map(option => option.long)).toContain('--pi-source');
     expect(init.options.map(option => option.long)).not.toContain('--pi-repository');
-    expect(reload.options.map(option => option.long)).toEqual(['--force']);
+    expect(reload.options.map(option => option.long)).toEqual(['--force', '--file', '--toolbox']);
+    const help = reload.helpInformation().replace(/\s+/g, ' ');
+    expect(help).toContain('all managed files, credentials, and the pinned toolbox by default');
+    expect(help).toContain('exact destination relative to the guest home (repeatable)');
+    expect(help).toContain('entire pinned Nix toolbox');
   });
 
   it('describes duplicate rebuilds and progress inspection in command help', () => {

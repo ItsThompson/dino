@@ -6,6 +6,7 @@ import { collectConfigFiles } from '../src/config/collect-config-files.js';
 import { collectNixFiles } from '../src/config/collect-nix-files.js';
 import { loadConfig } from '../src/config/load-config.js';
 import { runProcess } from '../src/process/run-process.js';
+import { createWorkspaceService } from '../src/service/create-workspace-service.js';
 import { createWorkspaceFixture } from './helpers/create-workspace-fixture.js';
 
 const directories: string[] = [];
@@ -97,6 +98,16 @@ describe('reload upload protocol', () => {
     const request = await reloadRequest();
     request.force = force;
     expect(await remoteVerdict(request)).toBe('accepted');
+  });
+
+  it.each([false, true])('accepts a selective reload from the client with toolbox=%s', async toolbox => {
+    const fixture = await createWorkspaceFixture();
+    directories.push(fixture.home);
+    const service = createWorkspaceService({
+      target: 'vps', directory: fixture.directory, homeDirectory: fixture.home, environment: {},
+      remote: remoteVerdict, run: runProcess, interactive: async () => {}, confirm: async () => true, progress: () => {},
+    });
+    expect(await service.reload(false, { files: ['.pi/agent/settings.json'], toolbox })).toBe('accepted');
   });
 
   it('rejects a non-boolean force flag', async () => {

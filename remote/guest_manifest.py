@@ -16,10 +16,9 @@ def fingerprint(snapshot):
     return {"sha256": hashlib.sha256(content).hexdigest(), "mode": mode}
 
 
-def load_manifest(tree):
-    snapshot = tree.read(MANIFEST)
+def parse_manifest(snapshot):
     if snapshot is None:
-        return {"version": 1, "files": {}, "credentials": [], "environmentKeys": []}
+        return {"version": 1, "files": {}, "credentials": []}
     try:
         manifest = json.loads(snapshot[0])
         if type(manifest["version"]) is not int or manifest["version"] != 1 or not isinstance(manifest["files"], dict) or not isinstance(manifest["credentials"], list):
