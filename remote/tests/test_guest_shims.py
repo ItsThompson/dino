@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from fixtures import request
+from common import RollbackError
 from guest_shims import ToolShims
 
 
@@ -64,3 +64,23 @@ class ShimTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             shims.switch()
         self.assertFalse((self.home / ".local/bin/pi").is_symlink())
+
+    def test_rollback_is_best_effort_across_multiple_shims_and_reports_failed_names(self):
+        legacy = self.home / ".nix-profile/bin/nvim"
+        (self.home / ".local/bin/nvim").symlink_to(legacy)
+        shims = ToolShims(self.account, self.store, [])
+        shims.switch()
+        # Tamper with "pi" so rolling back "pi" fails, while "nvim" and "zsh" must still roll back.
+        (self.home / ".local/bin/pi").unlink()
+        (self.home / ".local/bin/pi").write_text("concurrent user file")
+
+        with self.assertRaisesRegex(RollbackError, "shims rollback failed: pi"):
+            shims.rollback()
+
+        self.assertEqual((self.home / ".local/bin/nvim").readlink(), legacy)
+        self.assertFalse((self.home / ".local/bin/zsh").is_symlink())
+        self.assertEqual((self.home / ".local/bin/pi").read_text(), "concurrent user file")
+
+
+if __name__ == "__main__":
+    unittest.main()

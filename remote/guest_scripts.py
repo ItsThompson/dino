@@ -1,4 +1,9 @@
 NIX_INSTALL_URL = "https://releases.nixos.org/nix/nix-2.34.9/install"
+REQUIRED_TOOLS = ("git", "gh", "node", "python3", "uv", "pi", "rex", "zsh")
+SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
+PROFILE_SOURCE_LINE = '. "$HOME/.config/dino/profile"\n'
+PROFILE_LOADER = 'if [ -f "$HOME/.config/dino/profile" ]; then\n  . "$HOME/.config/dino/profile"\nfi\n'
+
 PROFILE = '''
 if [ -f "$HOME/.nix-profile/etc/profile.d/nix.sh" ]; then
   . "$HOME/.nix-profile/etc/profile.d/nix.sh"
@@ -8,6 +13,15 @@ if [ -f "$HOME/.config/dino/environment" ]; then
 fi
 export PATH="$HOME/.local/state/dino/toolbox/bin:$HOME/.local/bin:$HOME/.nix-profile/bin:$PATH"
 '''
+
+
+def user_path(home):
+    return (
+        home + "/.local/state/dino/toolbox/bin:"
+        + home + "/.local/bin:"
+        + home + "/.nix-profile/bin:"
+        + SYSTEM_PATH
+    )
 
 
 def install_script():
@@ -36,12 +50,13 @@ sys.exit(result.returncode)
 '''
 
 
-READINESS = '''set -eu
-. "$HOME/.config/dino/profile"
-for binary in git gh node python3 uv pi rex zsh; do
-  command -v "$binary" >/dev/null
-done
-python3 -c 'import os; os.kill(os.getpid(), 0)'
-rex ls --json >/dev/null
-rex server status
-'''
+READINESS = (
+    "set -eu\n"
+    + PROFILE_SOURCE_LINE
+    + "for binary in " + " ".join(REQUIRED_TOOLS) + "; do\n"
+    '  command -v "$binary" >/dev/null\n'
+    "done\n"
+    "python3 -c 'import os; os.kill(os.getpid(), 0)'\n"
+    "rex ls --json >/dev/null\n"
+    "rex server status\n"
+)
