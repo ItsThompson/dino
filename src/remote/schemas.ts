@@ -73,6 +73,11 @@ export const activeRebuildResultSchema = z.strictObject({
   rebuild: rebuildSnapshotSchema.refine(snapshot => snapshot.status === RebuildStatus.RUNNING),
 });
 
+export interface ReloadSelection {
+  files: string[];
+  toolbox: boolean;
+}
+
 export interface RemoteRequest {
   operation: RemoteOperation;
   config: Config;
@@ -80,6 +85,7 @@ export interface RemoteRequest {
   nixFiles?: NixFile[];
   configFiles?: ConfigFile[];
   force?: boolean;
+  selection?: ReloadSelection;
   credentials?: ResolvedCredentials;
 }
 

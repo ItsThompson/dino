@@ -10,7 +10,7 @@ from fixtures import request
 from test_upload_validation import upload
 from guest_dependencies import PiDependencies
 from guest_fs import SafeTree
-from guest_manifest import fingerprint, load_manifest
+from guest_manifest import fingerprint, parse_manifest
 from guest_runtime import environment_files, managed_environment_keys
 from guest_toolbox import Toolbox
 
@@ -56,16 +56,15 @@ class GuestModuleTests(unittest.TestCase):
     def test_manifest_checksums_include_modes_and_reject_invalid_baselines(self):
         self.assertNotEqual(fingerprint((b"same", 0o644)), fingerprint((b"same", 0o755)))
         self.assertIsNone(fingerprint(None))
-        self.assertEqual(load_manifest(self.tree)["files"], {})
+        self.assertEqual(parse_manifest(None)["files"], {})
         for manifest in [
             {"version": 2, "files": {}, "credentials": []},
             {"version": 1, "files": {"nix:bad.py": fingerprint((b"a", 0o644))}, "credentials": []},
             {"version": 1, "files": {}, "credentials": [".pi/agent/sessions/active"]},
             {"version": 1, "files": {}, "credentials": [], "environmentKeys": ["BAD; key"]},
         ]:
-            self.tree.write(".config/dino/manifest.json", json.dumps(manifest).encode())
             with self.subTest(manifest=manifest), self.assertRaises(ValueError):
-                load_manifest(self.tree)
+                parse_manifest((json.dumps(manifest).encode(), 0o600))
 
     def test_legacy_environment_keys_parse_quoted_multiline_values_without_execution(self):
         exports, _ = environment_files({"GH_TOKEN": "secret\nexport FAKE_KEY=not-an-export", "NPM_TOKEN": "'quoted$HOME"})

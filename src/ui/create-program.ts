@@ -60,15 +60,24 @@ export function createProgram(options: ProgramOptions): Command {
     let result: RemoteResult;
     if (action === Action.BOOTSTRAP) result = await service.bootstrap(actionOptions.yes ?? false);
     else if (action === Action.REBUILD) result = await service.rebuild(actionOptions.yes ?? false);
-    else if (action === Action.RELOAD) result = await service.reload(actionOptions.force ?? false);
-    else result = await service[action]();
+    else if (action === Action.RELOAD) {
+      const files = actionOptions.file ?? [];
+      const toolbox = actionOptions.toolbox ?? false;
+      const selection = files.length > 0 || toolbox ? { files, toolbox } : undefined;
+      result = await service.reload(actionOptions.force ?? false, selection);
+    } else result = await service[action]();
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   };
 
   for (const definition of actions) {
     const command = program.command(definition.value).description(definition.description);
     if (definition.value === Action.BOOTSTRAP || definition.value === Action.REBUILD) command.option('--yes', 'confirm the host change or irreversible deletion');
-    if (definition.value === Action.RELOAD) command.option('--force', 'back up and replace conflicting server configuration edits');
+    if (definition.value === Action.RELOAD) {
+      command.option('--force', 'back up and replace conflicting server configuration edits')
+        .option('--file <destination>', 'reload one managed file by its exact destination relative to the guest home (repeatable)',
+          (value: string, previous: string[] = []) => [...previous, value])
+        .option('--toolbox', 'reload the entire pinned Nix toolbox');
+    }
     if (definition.value === Action.INIT) {
       command.option('--host <destination>', 'existing SSH destination for host administration')
         .option('--public-key <file>', 'existing Ed25519 public key to authorize in the workspace')

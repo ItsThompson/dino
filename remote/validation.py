@@ -1,6 +1,6 @@
 import re
 
-from resolved_config import validate_config
+from resolved_config import exact_fields, validate_config
 
 from upload_validation import (
     MAX_TOTAL_BYTES, SECRET_PATHS, decode_content, overlaps,
@@ -16,14 +16,33 @@ RESERVED_ENV = {
 }
 
 
+def validate_reload_selection(request, ordinary_paths, nix_paths):
+    selection = request["selection"]
+    exact_fields(selection, {"files", "toolbox"}, "reload selection")
+    files = selection["files"]
+    toolbox = selection["toolbox"]
+    require(type(toolbox) is bool and isinstance(files, list), "Invalid reload selection")
+    require(toolbox or files, "Reload selection is empty")
+    require(len(files) == len(ordinary_paths) and all(isinstance(path, str) for path in files)
+            and set(files) == ordinary_paths, "Selected files must match uploaded destinations exactly")
+    require("nixFiles" in request, "Selective reload requires an explicit nixFiles list")
+    require(toolbox or not nix_paths, "Nix uploads require a selected toolbox")
+    require(request["credentials"] == {"files": [], "environment": {}} and "authorizedKey" not in request,
+            "Selective reload does not accept credentials or SSH keys")
+    declared_secrets = [item["destination"] for item in request["config"]["credentials"]["files"]]
+    require(not any(overlaps(path, secret) for path in ordinary_paths for secret in declared_secrets),
+            "Selected file overlaps a credential destination")
+
+
 def validate(request, *, guest=False):
     require(isinstance(request, dict), "Invalid request")
-    allowed = {"operation", "config", "authorizedKey", "nixFiles", "configFiles", "force", "credentials"}
+    allowed = {"operation", "config", "authorizedKey", "nixFiles", "configFiles", "force", "credentials", "selection"}
     if guest:
         allowed.update({"profileScript", "installerUrl", "installScript", "readinessScript"})
     require(not set(request) - allowed, "Unknown request fields")
     operation = request.get("operation")
     require(isinstance(operation, str) and operation in OPERATIONS, "Unknown operation")
+    require("selection" not in request or operation == "reload", "Only reload accepts a selection")
     if operation == "rebuild-status":
         require(set(request) == {"operation", "config"}, "Rebuild status accepts only config")
     config = request.get("config")
@@ -48,7 +67,11 @@ def validate(request, *, guest=False):
         require(isinstance(key, str) and bool(re.fullmatch(r"[A-Z][A-Z0-9_]*", key)), "Invalid environment key")
         require(key not in RESERVED_ENV and not key.startswith(("LD_", "DYLD_", "PYTHON", "GIT_", "NIX_", "BASH_FUNC_")), "Reserved environment key")
         require(isinstance(value, str) and "\x00" not in value, "Invalid environment value")
-    if operation in {"rebuild", "reload", "update"}:
+    requires_toolbox = operation in {"rebuild", "reload", "update"}
+    if "selection" in request:
+        validate_reload_selection(request, ordinary_paths, seen)
+        requires_toolbox = request["selection"]["toolbox"]
+    if requires_toolbox:
         require({"flake.nix", "flake.lock"}.issubset(seen), "Pinned workspace files required")
     if operation == "update":
         require("credentials" not in request and "authorizedKey" not in request, "Package update does not accept credentials or SSH keys")

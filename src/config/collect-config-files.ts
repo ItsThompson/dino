@@ -11,7 +11,18 @@ const MAX_FILES = 10_000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 
-export async function collectConfigFiles(config: Config, directory: string, homeDirectory: string): Promise<ConfigFile[]> {
+export async function collectConfigFiles(config: Config, directory: string, homeDirectory: string, destinations?: string[]): Promise<ConfigFile[]> {
+  const selected = destinations && new Set(destinations);
+  const pathsToVisit = new Set<string>();
+  if (selected) {
+    if (!selected.size) return [];
+    for (const destination of selected) {
+      if (!relativeDestination.safeParse(destination).success || isExcludedFile(destination, [])) {
+        throw new Error(`Invalid or protected file destination: ${destination}`);
+      }
+      for (let path = destination; path !== '.'; path = posix.dirname(path)) pathsToVisit.add(path);
+    }
+  }
   const [configDirectory, canonicalHome] = await Promise.all([realpath(directory), realpath(homeDirectory)]);
   const sensitiveSources = await collectSensitiveSources(config, configDirectory, canonicalHome);
   const files: ConfigFile[] = [];
@@ -21,6 +32,7 @@ export async function collectConfigFiles(config: Config, directory: string, home
     ...config.files.map(file => ({ ...file, directoryRequired: false })),
   ];
   for (const reference of references) {
+    if (selected && !pathsToVisit.has(reference.destination)) continue;
     let source = expandHome(reference.source, canonicalHome, configDirectory);
     const homePath = resolve(homeDirectory);
     if (source === homePath || source.startsWith(`${homePath}/`)) source = resolve(canonicalHome, relative(homePath, source));
@@ -45,10 +57,15 @@ export async function collectConfigFiles(config: Config, directory: string, home
         throw new Error('Pi source must be a local directory');
       }
       if (stats.isDirectory()) {
+        if (selected?.has(destination)) throw new Error(`Select a file, not a directory: ${destination}`);
         const entries = await readdir(localPath);
-        for (const name of entries.sort()) await visit(join(localPath, name), posix.join(relativePath, name));
+        for (const name of entries.sort()) {
+          if (selected && !pathsToVisit.has(posix.join(destination, name))) continue;
+          await visit(join(localPath, name), posix.join(relativePath, name));
+        }
         return;
       }
+      if (selected && !selected.has(destination)) return;
       if (!stats.isFile()) throw new Error(`Configuration sources must be regular files: ${destination}`);
       if (isExcludedFile(posix.basename(destination), [])) throw new Error(`Secret or runtime file requires an explicit credential reference: ${destination}`);
       if (config.credentials.files.some(file => hasPathOverlap(destination, file.destination))) {
@@ -70,12 +87,17 @@ export async function collectConfigFiles(config: Config, directory: string, home
     };
     await visit(source, '');
   }
-  const destinations = new Set(files.map(file => file.destination));
-  if (destinations.size !== files.length) throw new Error('Duplicate configuration destinations');
-  for (const destination of destinations) {
+  const collected = new Set(files.map(file => file.destination));
+  if (selected) {
+    for (const path of selected) {
+      if (!collected.has(path)) throw new Error(`No managed local file at destination (unmapped, missing, or excluded): ${path}`);
+    }
+  }
+  if (collected.size !== files.length) throw new Error('Duplicate configuration destinations');
+  for (const destination of collected) {
     let parent = posix.dirname(destination);
     while (parent !== '.') {
-      if (destinations.has(parent)) throw new Error('Overlapping configuration destinations');
+      if (collected.has(parent)) throw new Error('Overlapping configuration destinations');
       parent = posix.dirname(parent);
     }
   }

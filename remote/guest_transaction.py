@@ -3,8 +3,15 @@ import secrets
 
 from common import RollbackError
 from guest_fs import SafeTree
-from guest_manifest import MANIFEST, fingerprint, load_manifest
+from guest_manifest import MANIFEST, fingerprint, parse_manifest
 from upload_validation import decode_content, overlaps
+
+
+def ancestors(keys):
+    for key in keys:
+        while "/" in key:
+            key = key.rsplit("/", 1)[0]
+            yield key
 
 
 class ApplyTransaction:
@@ -14,6 +21,7 @@ class ApplyTransaction:
         if type(request.get("force", False)) is not bool:
             raise ValueError("Invalid force flag")
         self.trees = {"home": SafeTree(home, uid, gid), "nix": SafeTree(workspace, uid, gid)}
+        self.selective = "selection" in request
         self.force = request.get("force", False)
         self.desired = {}
         for item in request.get("configFiles", []):
@@ -28,7 +36,8 @@ class ApplyTransaction:
             for item in request.get("credentials", {}).get("files", [])
         }
         self.secrets.update({"home:" + path: (content, 0o600) for path, content in (secret_generated or {}).items()})
-        self.previous = load_manifest(self.trees["home"])
+        self.manifest_before = self.trees["home"].read(MANIFEST)
+        self.previous = parse_manifest(self.manifest_before)
         self.toolbox_bins = self.previous.get("toolboxBins", [])
         for path in self.previous["credentials"]:
             if any(overlaps("home:" + path, ordinary) for ordinary in self.desired):
@@ -36,13 +45,20 @@ class ApplyTransaction:
         for key in self.secrets:
             if any(overlaps(key, ordinary) for ordinary in self.previous["files"]):
                 raise ValueError("Cannot replace an ordinary managed file with a credential")
-        self.targets = dict.fromkeys(self.previous["files"])
-        self.targets.update({"home:" + path: None for path in self.previous["credentials"]})
+        previous_secrets = dict.fromkeys("home:" + path for path in self.previous["credentials"])
+        self.secret_targets = self.secrets.keys() | previous_secrets.keys()
+        self.targets = {}
+        if self.selective:
+            unselected = self.previous["files"].keys() - self.desired.keys()
+            if not unselected.isdisjoint(ancestors(self.desired)) or not self.desired.keys().isdisjoint(ancestors(unselected)):
+                raise ValueError("Selected path overlaps an unselected managed file")
+        else:
+            self.targets = dict.fromkeys(self.previous["files"])
+            self.targets.update(previous_secrets)
         self.targets.update(self.desired)
         self.targets.update(self.secrets)
         self.before = None
         self.changed = []
-        self.manifest_before = None
         self.backup = None
 
     def tree_path(self, key):
@@ -56,8 +72,7 @@ class ApplyTransaction:
             tree, path = self.tree_path(key)
             current = tree.read(path)
             snapshots[key] = current
-            is_secret = key in self.secrets or key.removeprefix("home:") in self.previous["credentials"]
-            if is_secret or current == desired:
+            if key in self.secret_targets or current == desired:
                 continue
             baseline = self.previous["files"].get(key)
             if current is None and baseline is None:
@@ -67,8 +82,20 @@ class ApplyTransaction:
         if conflicts and not self.force:
             raise ValueError("Server edits conflict with reload: " + ", ".join(sorted(conflicts)))
         self.before = snapshots
-        self.manifest_before = self.trees["home"].read(MANIFEST)
         return conflicts
+
+    def next_manifest(self):
+        files = {key: fingerprint(value) for key, value in self.desired.items()}
+        if self.selective:
+            manifest = {**self.previous, "files": {**self.previous["files"], **files}}
+            if self.toolbox_bins != self.previous.get("toolboxBins", []):
+                manifest["toolboxBins"] = self.toolbox_bins
+            return manifest
+        return {
+            "version": 1, "files": files, "credentials": self.secret_paths,
+            "environmentKeys": sorted(set(self.previous.get("environmentKeys", [])) | set(self.environment_keys)),
+            "toolboxBins": self.toolbox_bins,
+        }
 
     def commit(self):
         if self.before is None:
@@ -85,8 +112,7 @@ class ApplyTransaction:
                 if current == desired:
                     continue
                 tree, path = self.tree_path(key)
-                is_secret = key in self.secrets or path in self.previous["credentials"] and key.startswith("home:")
-                if self.force and current is not None and not is_secret:
+                if self.force and current is not None and key not in self.secret_targets:
                     if self.backup is None:
                         self.backup = ".config/dino/backups/" + secrets.token_hex(12)
                     self.trees["home"].write(self.backup + "/" + key.replace(":", "/", 1), current[0], current[1])
@@ -95,13 +121,7 @@ class ApplyTransaction:
                     tree.delete(path)
                 else:
                     tree.write(path, *desired)
-            manifest = {
-                "version": 1, "files": {key: fingerprint(value) for key, value in self.desired.items()},
-                "credentials": self.secret_paths,
-                "environmentKeys": sorted(set(self.previous.get("environmentKeys", [])) | set(self.environment_keys)),
-                "toolboxBins": self.toolbox_bins,
-            }
-            self.trees["home"].write(MANIFEST, json.dumps(manifest, sort_keys=True).encode())
+            self.trees["home"].write(MANIFEST, json.dumps(self.next_manifest(), sort_keys=True).encode())
         except Exception:
             self.rollback()
             raise
