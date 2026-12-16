@@ -5,9 +5,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from common import RollbackError
 from fixtures import request
-from test_upload_validation import upload
 from guest_transaction import ApplyTransaction
+from test_upload_validation import upload
 
 
 class TransactionTests(unittest.TestCase):
@@ -19,9 +20,11 @@ class TransactionTests(unittest.TestCase):
         self.home.mkdir()
         self.workspace.mkdir()
 
-    def transaction(self, files=(), credentials=None, force=False, nix_files=()):
+    def transaction(self, files=(), credentials=None, force=False, nix_files=(), selection=None):
         payload = request("reload")
         payload.update(configFiles=list(files), nixFiles=list(nix_files), credentials=credentials or {}, force=force)
+        if selection is not None:
+            payload["selection"] = selection
         return ApplyTransaction(self.home, self.workspace, os.getuid(), os.getgid(), payload)
 
     def test_transaction_itself_rejects_missing_desired_state_before_any_changes(self):
@@ -46,6 +49,107 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual((self.home / ".zshrc").stat().st_mode & 0o777, 0o755)
         manifest = json.loads((self.home / ".config/dino/manifest.json").read_text())
         self.assertIn("home:.zshrc", manifest["files"])
+
+    def test_file_to_directory_and_directory_to_file_transitions_commit_and_rollback(self):
+        # Start with regular file "entry", transition to directory file "entry/nested".
+        first = self.transaction([upload("entry", b"as-file")])
+        first.precheck()
+        first.commit()
+        self.assertEqual((self.home / "entry").read_bytes(), b"as-file")
+
+        to_dir = self.transaction([upload("entry/nested", b"in-dir")])
+        to_dir.precheck()
+        to_dir.commit()
+        self.assertTrue((self.home / "entry").is_dir())
+        self.assertEqual((self.home / "entry/nested").read_bytes(), b"in-dir")
+
+        # Rollback of file->dir transition restores regular file "entry" cleanly.
+        to_dir.rollback()
+        self.assertTrue((self.home / "entry").is_file())
+        self.assertEqual((self.home / "entry").read_bytes(), b"as-file")
+
+        # Commit file->dir again, then transition dir->file ("entry/nested" -> "entry").
+        to_dir_again = self.transaction([upload("entry/nested", b"in-dir")])
+        to_dir_again.precheck()
+        to_dir_again.commit()
+
+        to_file = self.transaction([upload("entry", b"back-to-file")])
+        to_file.precheck()
+        to_file.commit()
+        self.assertTrue((self.home / "entry").is_file())
+        self.assertEqual((self.home / "entry").read_bytes(), b"back-to-file")
+
+        # Rollback of dir->file transition restores directory and "entry/nested".
+        to_file.rollback()
+        self.assertTrue((self.home / "entry").is_dir())
+        self.assertEqual((self.home / "entry/nested").read_bytes(), b"in-dir")
+
+    def test_directory_to_file_refuses_directory_containing_unmanaged_file(self):
+        first = self.transaction([upload("entry/managed", b"old")])
+        first.precheck()
+        first.commit()
+        (self.home / "entry/unmanaged").write_bytes(b"keep")
+        with self.assertRaisesRegex(ValueError, "Nonregular destination: entry"):
+            self.transaction([upload("entry", b"file")], force=True).precheck()
+        self.assertEqual((self.home / "entry/unmanaged").read_bytes(), b"keep")
+
+    def test_clean_rollback_deletes_orphaned_force_backup_directory(self):
+        first = self.transaction([upload("a", b"old"), upload("b", b"old-b")])
+        first.precheck()
+        first.commit()
+        (self.home / "a").write_bytes(b"server-edit")
+
+        second = self.transaction([upload("a", b"new"), upload("b", b"new-b")], force=True)
+        second.precheck()
+        replace = os.replace
+
+        def fail_b(source, destination, **kwargs):
+            if destination == "b":
+                raise OSError("disk full")
+            return replace(source, destination, **kwargs)
+
+        with patch("os.replace", side_effect=fail_b), self.assertRaisesRegex(OSError, "disk full"):
+            second.commit()
+
+        self.assertEqual((self.home / "a").read_bytes(), b"server-edit")
+        self.assertEqual((self.home / "b").read_bytes(), b"old-b")
+        self.assertFalse((self.home / ".config/dino/backups").exists())
+
+    def test_credential_and_ordinary_overlap_guards_reject_cross_replacement(self):
+        first = self.transaction([upload("ordinary", b"ok")], {"files": [upload(".pi/agent/auth.json", b"secret")]})
+        first.precheck()
+        first.commit()
+        with self.assertRaisesRegex(ValueError, "Cannot replace a managed credential with an ordinary file"):
+            self.transaction([upload(".pi/agent/auth.json", b"not-secret")])
+        with self.assertRaisesRegex(ValueError, "Cannot replace an ordinary managed file with a credential"):
+            self.transaction(credentials={"files": [upload("ordinary", b"secret")]})
+
+    def test_first_apply_rollback_removes_manifest_and_reports_manifest_restore_failure(self):
+        first = self.transaction([upload("a", b"hello")])
+        first.precheck()
+        first.commit()
+        first.rollback()
+        self.assertFalse((self.home / "a").exists())
+        self.assertFalse((self.home / ".config/dino/manifest.json").exists())
+
+        # Manifest restore failure during rollback must raise RollbackError naming manifest.
+        second = self.transaction([upload("a", b"v1")])
+        second.precheck()
+        second.commit()
+        third = self.transaction([upload("a", b"v2")])
+        third.precheck()
+        third.commit()
+
+        replace = os.replace
+
+        def fail_manifest(source, destination, **kwargs):
+            if destination == "manifest.json":
+                raise OSError("manifest write failed")
+            return replace(source, destination, **kwargs)
+
+        with patch("os.replace", side_effect=fail_manifest), self.assertRaisesRegex(RollbackError, "manifest"):
+            third.rollback()
+        self.assertEqual((self.home / "a").read_bytes(), b"v1")
 
     def test_first_adoption_identical_is_safe_but_different_refuses_whole_apply(self):
         (self.home / "existing").write_bytes(b"server")
@@ -155,10 +259,12 @@ class TransactionTests(unittest.TestCase):
         second = self.transaction([upload("a", b"new"), upload("b", b"fail")], {"files": [upload(".pi/.env", b"new-secret")]})
         second.precheck()
         replace = os.replace
+
         def fail_b(source, destination, **kwargs):
             if destination == "b":
                 raise OSError("disk failure")
             return replace(source, destination, **kwargs)
+
         with patch("os.replace", side_effect=fail_b), self.assertRaisesRegex(OSError, "disk failure"):
             second.commit()
         self.assertEqual((self.home / "a").read_bytes(), b"old")
@@ -174,11 +280,13 @@ class TransactionTests(unittest.TestCase):
         second = self.transaction([upload("a", b"new")])
         second.precheck()
         replace = os.replace
+
         def fail_a(source, destination, **kwargs):
             if destination == "a":
                 raise OSError("disk unavailable")
             return replace(source, destination, **kwargs)
-        with patch("os.replace", side_effect=fail_a), self.assertRaisesRegex(RuntimeError, "rollback incomplete"):
+
+        with patch("os.replace", side_effect=fail_a), self.assertRaisesRegex(RollbackError, "home:a"):
             second.commit()
         self.assertEqual((self.home / "a").read_bytes(), b"old")
 
@@ -186,6 +294,7 @@ class TransactionTests(unittest.TestCase):
         def nix(path, content):
             item = upload(path, content)
             return {"path": path, "content": item["content"]}
+
         first = self.transaction(nix_files=[nix("modules/a.nix", b"old")])
         first.precheck()
         first.commit()
@@ -197,6 +306,7 @@ class TransactionTests(unittest.TestCase):
         forced.precheck()
         forced.commit()
         self.assertFalse((self.workspace / "modules/a.nix").exists())
+        self.assertFalse((self.workspace / "modules").exists())
         self.assertEqual((self.workspace / "unknown.nix").read_bytes(), b"unknown")
 
     def test_refuses_directory_replacement_and_manifest_tampering(self):
@@ -208,3 +318,7 @@ class TransactionTests(unittest.TestCase):
         (state / "manifest.json").write_text('{"version":1,"files":{"home:.ssh/authorized_keys":{"sha256":"bad","mode":420}},"credentials":[]}')
         with self.assertRaises(ValueError):
             self.transaction()
+
+
+if __name__ == "__main__":
+    unittest.main()

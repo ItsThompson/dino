@@ -1,52 +1,59 @@
 import os
-import shlex
-import stat
+import re
 from pathlib import Path
 
+from common import RollbackError
 from guest_fs import SafeTree
+from guest_manifest import normalize_decoded_files
 from guest_runtime import as_user
-from upload_validation import decode_content
+from guest_scripts import REQUIRED_TOOLS
 
-REQUIRED_TOOLS = ("git", "gh", "node", "python3", "uv", "pi", "rex", "zsh")
+GENERATION_LINK_PATTERN = re.compile(r"^toolbox-\d+-link$")
 
 
 class Toolbox:
+    name = "toolbox"
+
     def __init__(self, account, stage, files, *, store_root="/nix/store"):
         self.account = account
         self.stage = Path(stage)
         self.store_root = Path(store_root).resolve()
         self.tree = SafeTree(account.pw_dir, account.pw_uid, account.pw_gid)
+        self.stage_tree = SafeTree(self.stage, account.pw_uid, account.pw_gid)
         self.profile = Path(account.pw_dir) / ".local/state/dino/toolbox"
         self.previous = self.current()
+        self.existing_generations = self._generation_links()
         self.switched = False
         self.store = None
-        nix_root = self.stage / "nix"
-        nix_root.mkdir(mode=0o700)
-        os.chown(nix_root, account.pw_uid, account.pw_gid)
+        nix_root = self.stage_tree.ensure_dir("nix", mode=0o700)
         staging = SafeTree(nix_root, account.pw_uid, account.pw_gid)
-        for item in files:
-            staging.write(item["path"], decode_content(item["content"]), 0o644)
+        for item in normalize_decoded_files(files, path_key="path", default_mode=0o644):
+            staging.write(item.path, item.content, 0o644)
+
+    def _generation_links(self):
+        try:
+            with self.tree.parent(".local/state/dino/toolbox") as (fd, _):
+                return {entry for entry in os.listdir(fd) if GENERATION_LINK_PATTERN.fullmatch(entry)}
+        except FileNotFoundError:
+            return set()
 
     def current(self):
         try:
-            with self.tree.parent(".local/state/dino/toolbox") as (fd, name):
-                try:
-                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    return None
-                if not stat.S_ISLNK(info.st_mode):
-                    raise ValueError("Unsafe Dino toolbox profile")
-                target = self.profile.resolve(strict=True)
-                if target.parent != self.store_root:
-                    raise ValueError("Unsafe Dino toolbox store path")
-                return target
-        except FileNotFoundError:
+            link_target = self.tree.readlink(".local/state/dino/toolbox")
+        except ValueError:
+            raise ValueError("Unsafe Dino toolbox profile") from None
+        if link_target is None:
             return None
+        try:
+            target = self.profile.resolve(strict=True)
+        except FileNotFoundError:
+            raise ValueError("Broken Dino toolbox profile symlink") from None
+        if target.parent != self.store_root:
+            raise ValueError("Unsafe Dino toolbox store path")
+        return target
 
     def prepare(self):
-        home = self.stage / "build-home"
-        home.mkdir(mode=0o700)
-        os.chown(home, self.account.pw_uid, self.account.pw_gid)
+        home = self.stage_tree.ensure_dir("build-home", mode=0o700)
         nix = Path(self.account.pw_dir) / ".nix-profile/bin/nix"
         result = self.stage / "toolbox-result"
         args = [
@@ -56,8 +63,11 @@ class Toolbox:
             "--no-update-lock-file", "--no-write-lock-file", "--out-link", str(result),
             "path:" + str(self.stage / "nix") + "#default",
         ]
-        as_user(self.account, "set -eu; " + shlex.join(args))
-        store = result.resolve(strict=True)
+        as_user(self.account, args)
+        try:
+            store = result.resolve(strict=True)
+        except FileNotFoundError:
+            raise ValueError("Invalid built toolbox store path") from None
         if store.parent != self.store_root:
             raise ValueError("Invalid built toolbox store path")
         for binary in REQUIRED_TOOLS:
@@ -67,10 +77,9 @@ class Toolbox:
         return store
 
     def set_profile(self, store):
-        with self.tree.parent(".local/state/dino/toolbox", create=True):
-            pass
+        self.tree.ensure_dir(".local/state/dino", mode=0o755)
         engine = Path(self.account.pw_dir) / ".nix-profile/bin/nix-env"
-        as_user(self.account, shlex.join([str(engine), "--profile", str(self.profile), "--set", str(store)]))
+        as_user(self.account, [str(engine), "--profile", str(self.profile), "--set", str(store)])
 
     def switch(self):
         if self.store is None:
@@ -83,14 +92,27 @@ class Toolbox:
     def rollback(self):
         if not self.switched:
             return
+        failures = []
         if self.previous is not None:
-            self.set_profile(self.previous)
+            try:
+                self.set_profile(self.previous)
+            except Exception as error:
+                failures.append("profile (" + type(error).__name__ + ")")
         else:
-            with self.tree.parent(".local/state/dino/toolbox") as (fd, name):
+            try:
+                self.tree.delete_symlink(".local/state/dino/toolbox")
+            except Exception as error:
+                failures.append("profile (" + type(error).__name__ + ")")
+            try:
+                created_generations = sorted(self._generation_links() - self.existing_generations)
+            except Exception as error:
+                failures.append("generations (" + type(error).__name__ + ")")
+                created_generations = []
+            for generation in created_generations:
                 try:
-                    if not stat.S_ISLNK(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
-                        raise ValueError("Unsafe Dino toolbox profile")
-                    os.unlink(name, dir_fd=fd)
-                except FileNotFoundError:
-                    pass
+                    self.tree.delete_symlink(".local/state/dino/" + generation)
+                except Exception as error:
+                    failures.append(generation + " (" + type(error).__name__ + ")")
         self.switched = False
+        if failures:
+            raise RollbackError("toolbox rollback failed: " + ", ".join(failures))

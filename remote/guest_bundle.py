@@ -11,7 +11,15 @@ GUEST_MODULES = (
 
 
 def guest_source():
-    sources = {name: importlib.util.find_spec(name).loader.get_source(name) for name in GUEST_MODULES}
+    sources = {}
+    for name in GUEST_MODULES:
+        spec = importlib.util.find_spec(name)
+        if spec is None or spec.loader is None or not hasattr(spec.loader, "get_source"):
+            raise DinoError("Missing guest module source: " + name)
+        source = spec.loader.get_source(name)
+        if source is None:
+            raise DinoError("Missing guest module source: " + name)
+        sources[name] = source
     return "sources = " + repr(sources) + '''
 import importlib.abc, importlib.util, sys
 class Bundle(importlib.abc.MetaPathFinder, importlib.abc.Loader):

@@ -1,13 +1,14 @@
 import os
-import secrets
-import stat
 from pathlib import Path
 
+from common import RollbackError
 from guest_fs import SafeTree
 from upload_validation import relative_path
 
 
 class ToolShims:
+    name = "shims"
+
     def __init__(self, account, store, previous):
         self.home = Path(account.pw_dir)
         self.tree = SafeTree(self.home, account.pw_uid, account.pw_gid)
@@ -26,35 +27,16 @@ class ToolShims:
 
     def read(self, name):
         try:
-            with self.tree.parent(".local/bin/" + name) as (fd, leaf):
-                try:
-                    info = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
-                    if not stat.S_ISLNK(info.st_mode):
-                        raise ValueError("Foreign toolbox shim: " + name)
-                    return os.readlink(leaf, dir_fd=fd)
-                except FileNotFoundError:
-                    return None
-        except FileNotFoundError:
-            return None
+            return self.tree.readlink(".local/bin/" + name)
+        except ValueError:
+            raise ValueError("Foreign toolbox shim: " + name) from None
 
     def replace(self, name, target):
-        with self.tree.parent(".local/bin/" + name, create=True) as (fd, leaf):
-            if target is None:
-                try:
-                    os.unlink(leaf, dir_fd=fd)
-                except FileNotFoundError:
-                    pass
-                return
-            temporary = ".dino-shim-" + secrets.token_hex(12)
-            try:
-                os.symlink(target, temporary, dir_fd=fd)
-                os.chown(temporary, self.tree.uid, self.tree.gid, dir_fd=fd, follow_symlinks=False)
-                os.replace(temporary, leaf, src_dir_fd=fd, dst_dir_fd=fd)
-            finally:
-                try:
-                    os.unlink(temporary, dir_fd=fd)
-                except FileNotFoundError:
-                    pass
+        relative = ".local/bin/" + name
+        if target is None:
+            self.tree.delete_symlink(relative)
+            return
+        self.tree.write_symlink(relative, target)
 
     def switch(self):
         for name, previous in self.before.items():
@@ -67,9 +49,15 @@ class ToolShims:
             self.replace(name, target)
 
     def rollback(self):
+        failures = []
         for name in reversed(self.changed):
-            current = self.read(name)
-            if current not in {self.before[name], self.targets[name]}:
-                raise ValueError("Toolbox shim changed during rollback: " + name)
-            self.replace(name, self.before[name])
+            try:
+                current = self.read(name)
+                if current not in {self.before[name], self.targets[name]}:
+                    raise ValueError("Toolbox shim changed during rollback: " + name)
+                self.replace(name, self.before[name])
+            except Exception:
+                failures.append(name)
         self.changed = []
+        if failures:
+            raise RollbackError("shims rollback failed: " + ", ".join(failures))
