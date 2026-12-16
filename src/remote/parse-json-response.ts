@@ -1,9 +1,12 @@
 import { z } from 'zod';
 
-export function parseJsonResponse(text: string): z.infer<ReturnType<typeof z.json>> {
+export function parseJsonResponse(
+  text: string,
+  errorMessage = 'The remote host returned an invalid JSON response',
+): z.infer<ReturnType<typeof z.json>> {
   try {
     return z.json().parse(JSON.parse(text));
   } catch {
-    throw new Error('The VPS returned an invalid JSON response');
+    throw new Error(errorMessage);
   }
 }

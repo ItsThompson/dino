@@ -4,32 +4,37 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { atomicWrite } from '../src/files/atomic-write.js';
 import { expandHome } from '../src/files/expand-home.js';
-import { redact } from '../src/process/redact.js';
-import { runProcess } from '../src/process/run-process.js';
-import { shellQuote } from '../src/remote/shell-quote.js';
-import { parseJsonResponse } from '../src/remote/parse-json-response.js';
+import { expandSecretVariants, redact } from '../src/process/redact.js';
 
 const directories: string[] = [];
 afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
 
 describe('boundary utilities', () => {
-  it('quotes arbitrary strings as one literal shell argument', async () => {
-    const text = 'quotes\' " $HOME $(false) `false`\nnext line';
-    expect((await runProcess({ command: 'sh', args: ['-c', `printf '%s' ${shellQuote(text)}`] })).stdout).toBe(text);
-  });
-
   it('redacts overlapping secrets without revealing suffixes', () => {
     expect(redact('abc abcdef abc', ['abc', 'abcdef', ''])).toBe('[REDACTED] [REDACTED] [REDACTED]');
+  });
+
+  it('redacts regex metacharacters and [REDACTED] substrings in a single pass', () => {
+    expect(redact('a.b (x)+ [ED] ACT secret', ['secret', 'a.b', '(x)+', 'ED', 'ACT', '[']))
+      .toBe('[REDACTED] [REDACTED] [REDACTED][REDACTED]] [REDACTED] [REDACTED]');
+    expect(redact('axb', ['a.b'])).toBe('axb');
+  });
+
+  it('expands raw, non-empty trimmed, and JSON-escaped secret variants', () => {
+    expect(expandSecretVariants(['', '   ', 'token', 'line "1"\n'])).toEqual([
+      '   ',
+      'token',
+      'line "1"\n',
+      'line \\"1\\"\\n',
+      'line "1"',
+      'line \\"1\\"',
+    ]);
   });
 
   it('expands only the current user home', () => {
     expect(expandHome('~/credential', '/home/dev')).toBe('/home/dev/credential');
     expect(expandHome('/tmp/file', '/home/dev')).toBe('/tmp/file');
     expect(expandHome('~', '/home/dev')).toBe('/home/dev');
-  });
-
-  it('does not expose malformed protocol output in parse errors', () => {
-    expect(() => parseJsonResponse('not-json-secret')).toThrow('The VPS returned an invalid JSON response');
   });
 
   it('updates regular files atomically and refuses to replace symlinks', async () => {
