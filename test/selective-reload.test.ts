@@ -81,13 +81,30 @@ describe('selective reload', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it.each([
-    'unmapped', '.zshrc', '.config/example/missing', '.config/example', '.pi/agent',
-    '.config/example/private-one/settings', '.config/example/token', '.pi/agent/auth.json', '.pi/agent/logs/log',
-    '.config/example/alias/theme', '.config/example/linked-file', '.config/example/../script', '/bin/demo',
-  ])('rejects %s before invoking SSH or resolving credentials', async destination => {
+  it('rejects an empty reload selection before invoking SSH or resolving credentials', async () => {
     const { service, run, remote } = await setup();
-    await expect(service.reload(true, { files: ['bin/demo', destination], toolbox: false })).rejects.toThrow();
+    await expect(service.reload(false, { files: [], toolbox: false })).rejects.toThrow('Select at least one file or the toolbox');
+    expect(remote).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, string | RegExp]>([
+    ['unmapped', 'No managed local file at destination (unmapped, missing, or excluded): unmapped'],
+    ['.zshrc', /ENOENT/i],
+    ['.config/example/missing', 'No managed local file at destination (unmapped, missing, or excluded): .config/example/missing'],
+    ['.config/example', 'Select a file, not a directory: .config/example'],
+    ['.pi/agent', 'Invalid or protected file destination: .pi/agent'],
+    ['.config/example/private-one/settings', 'No managed local file at destination (unmapped, missing, or excluded): .config/example/private-one/settings'],
+    ['.config/example/token', 'No managed local file at destination (unmapped, missing, or excluded): .config/example/token'],
+    ['.pi/agent/auth.json', 'Invalid or protected file destination: .pi/agent/auth.json'],
+    ['.pi/agent/logs/log', 'Invalid or protected file destination: .pi/agent/logs/log'],
+    ['.config/example/alias/theme', 'Configuration symlinks are not allowed: .config/example/alias'],
+    ['.config/example/linked-file', 'Configuration symlinks are not allowed: .config/example/linked-file'],
+    ['.config/example/../script', 'Invalid or protected file destination: .config/example/../script'],
+    ['/bin/demo', 'Invalid or protected file destination: /bin/demo'],
+  ])('rejects %s before invoking SSH or resolving credentials', async (destination, expectedError) => {
+    const { service, run, remote } = await setup();
+    await expect(service.reload(true, { files: ['bin/demo', destination], toolbox: false })).rejects.toThrow(expectedError);
     expect(remote).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   });

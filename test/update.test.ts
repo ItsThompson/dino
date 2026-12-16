@@ -1,6 +1,7 @@
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadRecipe } from '../src/config/load-config.js';
 import { createWorkspaceService } from '../src/service/create-workspace-service.js';
 import { saveLockfile } from '../src/config/save-lockfile.js';
 import { RemoteOperation, type RemoteRequest } from '../src/remote/schemas.js';
@@ -81,5 +82,31 @@ describe('explicit toolbox updates', () => {
     });
     await expect(service.update()).rejects.toThrow('configuration changed during update');
     expect(await readFile(path, 'utf8')).toBe(original);
+  });
+
+  it('rejects a credential file or SSH identity inside workspace/ before invoking remote update', async () => {
+    const fixture = await createWorkspaceFixture();
+    directories.push(fixture.home);
+    await writeFile(join(fixture.directory, 'workspace/secret.nix'), 'test-only-secret\n');
+    await symlink('workspace/secret.nix', join(fixture.directory, 'secret-alias'));
+    const recipe = await loadRecipe(fixture.directory);
+    recipe.credentials.files = [{ source: { type: 'file', path: 'secret-alias' }, destination: '.pi/agent/auth.json' }];
+    await writeFile(join(fixture.directory, 'dino.json'), JSON.stringify(recipe));
+    const remote = vi.fn(async () => ({ lock: '' }));
+    const run = vi.fn(async () => ({ stdout: '', stderr: '' }));
+    const service = createWorkspaceService({
+      target: 'vps', directory: fixture.directory, homeDirectory: fixture.home, environment: {},
+      run, interactive: async () => {}, remote, confirm: async () => false, progress: () => {},
+    });
+    await expect(service.update()).rejects.toThrow('Cannot upload a sensitive source as a toolbox file');
+    expect(remote).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+
+    const identityRecipe = await loadRecipe(fixture.directory);
+    identityRecipe.credentials.files = [];
+    identityRecipe.ssh.identityFile = 'workspace/flake.lock';
+    await writeFile(join(fixture.directory, 'dino.json'), JSON.stringify(identityRecipe));
+    await expect(service.update()).rejects.toThrow('Cannot upload a sensitive source as a toolbox file');
+    expect(remote).not.toHaveBeenCalled();
   });
 });

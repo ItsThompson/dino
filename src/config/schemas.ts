@@ -1,11 +1,19 @@
 import { z } from 'zod';
-import { hasPathOverlap, relativeDestination } from './destination-schema.js';
-import { sshHostname } from './ssh-hostname.js';
+import {
+  credentialDestination,
+  hasPathOverlap,
+  MAX_FILES,
+  ordinaryDestination,
+} from './destination-schema.js';
+
+export function sshHostname(destination: string): string {
+  return destination.slice(destination.lastIndexOf('@') + 1).toLowerCase();
+}
 
 const connectionText = z.string().min(1).regex(/^[^\x00-\x1f\x7f]+$/, 'Control characters are not allowed');
 const localPath = connectionText.refine((value) => !value.startsWith('~') || value === '~' || value.startsWith('~/'), 'Use ~ only for the current home directory');
-const sshName = connectionText.regex(/^[A-Za-z0-9_@:.][A-Za-z0-9_.@:-]*$/, 'Invalid SSH name');
-const environmentName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, 'Invalid environment variable name');
+const sshName = connectionText.regex(/^[A-Za-z0-9][A-Za-z0-9_.@:-]*$/, 'Invalid SSH name');
+const environmentName = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'Invalid environment variable name');
 const destinationName = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'Credential environment destinations must use uppercase names').refine(
   (name) => !/^(HOME|PATH|SHELL|USER|LOGNAME|IFS|ENV|BASH_ENV|BASHOPTS|SHELLOPTS|CDPATH|GLOBIGNORE|PROMPT_COMMAND|ZDOTDIR|XDG_RUNTIME_DIR|DBUS_SESSION_BUS_ADDRESS|SSH_AUTH_SOCK|SSH_AGENT_PID|NODE_OPTIONS|NODE_PATH|LD_.*|DYLD_.*|PYTHON.*|GIT_.*|NIX_.*|BASH_FUNC_.*)$/.test(name),
   'Reserved environment variable',
@@ -58,9 +66,9 @@ export const ConfigSchema = z.strictObject({
   }),
   files: z.array(z.strictObject({
     source: localPath,
-    destination: relativeDestination,
+    destination: ordinaryDestination,
     exclude: excludePatterns.default([]),
-  })).default([]),
+  })).max(MAX_FILES).default([]),
   credentials: z.strictObject({
     environment: z.preprocess((value, context) => {
       // Zod strips this key before it validates record entries.
@@ -71,7 +79,7 @@ export const ConfigSchema = z.strictObject({
     }, z.record(destinationName, SourceSchema)).default({}),
     files: z.array(z.strictObject({
       source: SourceSchema,
-      destination: relativeDestination.refine(value => value !== '.pi/agent', 'Pi agent destination must remain a directory'),
+      destination: credentialDestination,
     })).default([]),
   }).superRefine((credentials, context) => {
     const destinations: string[] = [];

@@ -1,6 +1,5 @@
 import { z } from 'zod';
-import { ConfigSchema, TargetNameSchema, type Config } from './schemas.js';
-import { sshHostname } from './ssh-hostname.js';
+import { ConfigSchema, TargetNameSchema, sshHostname, type Config } from './schemas.js';
 
 const fields = ConfigSchema.shape;
 export const TargetSchema = z.strictObject({

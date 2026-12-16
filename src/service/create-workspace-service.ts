@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { loadConfig } from '../config/load-config.js';
-import { collectNixFiles } from '../config/collect-nix-files.js';
 import { saveLockfile } from '../config/save-lockfile.js';
 import { configureConnection } from '../connection/configure-connection.js';
 import { registerRexHost } from '../connection/register-rex-host.js';
@@ -10,10 +9,16 @@ import { CancelledError } from '../errors.js';
 import { activeRebuildResultSchema, connectionSchema, rebuildConnectionSchema, rebuildStatusResultSchema, RebuildStatus, RemoteOperation, type RebuildSnapshot, type ReloadSelection } from '../remote/schemas.js';
 import { formatRebuildProgress } from './format-rebuild-progress.js';
 import { readAuthorizedKey } from './read-authorized-key.js';
-import { collectDeployment } from './collect-deployment.js';
+import { collectFullDeployment, collectNixToolbox, collectSelectiveReload } from './collect-deployment.js';
 import type { ServiceDependencies } from './types.js';
 
 export function createWorkspaceService(deps: ServiceDependencies) {
+  const localInputs = { directory: deps.directory, homeDirectory: deps.homeDirectory };
+  const deploymentInputs = {
+    ...localInputs,
+    environment: deps.environment,
+    run: async (command: string, args: string[]) => (await deps.run({ command, args })).stdout,
+  };
   return {
     async bootstrap(yes: boolean) {
       const config = await loadConfig(deps.directory, deps.target);
@@ -38,7 +43,7 @@ export function createWorkspaceService(deps: ServiceDependencies) {
       deps.progress('Checking local configuration and credential sources.');
       const [authorizedKey, { nixFiles, configFiles, credentials }] = await Promise.all([
         readAuthorizedKey(config, deps.homeDirectory, deps.directory),
-        collectDeployment(config, deps),
+        collectFullDeployment(config, deploymentInputs),
       ]);
       await deps.run({ command: 'rex', args: ['version'] });
       deps.progress('Checking Incus ownership and host resources.');
@@ -73,19 +78,21 @@ export function createWorkspaceService(deps: ServiceDependencies) {
     async reload(force = false, selection?: ReloadSelection) {
       const config = await loadConfig(deps.directory, deps.target);
       deps.progress(selection ? 'Collecting selected reload inputs.' : 'Checking local toolbox, configuration, and credential sources.');
-      const deployment = await collectDeployment(config, deps, selection);
+      const deployment = selection
+        ? await collectSelectiveReload(config, localInputs, selection)
+        : await collectFullDeployment(config, deploymentInputs);
       deps.progress('Reloading the existing workspace without deleting code or restarting services.');
       return deps.remote({ operation: RemoteOperation.RELOAD, config, ...deployment, force });
     },
 
     async update() {
       const config = await loadConfig(deps.directory, deps.target);
-      const nixFiles = await collectNixFiles(deps.directory);
+      const nixFiles = await collectNixToolbox(config, localInputs);
       const original = nixFiles.find(file => file.path === 'flake.lock');
       if (!original) throw new Error('Workspace requires flake.lock');
       deps.progress('Updating the local Nix lockfile through the existing workspace. No packages are deployed.');
       const result = z.object({ lock: z.base64() }).parse(await deps.remote({ operation: RemoteOperation.UPDATE, config, nixFiles }));
-      if (JSON.stringify(await collectNixFiles(deps.directory)) !== JSON.stringify(nixFiles)) {
+      if (JSON.stringify(await collectNixToolbox(config, localInputs)) !== JSON.stringify(nixFiles)) {
         throw new Error('Local Nix configuration changed during update; no files were replaced');
       }
       const backup = await saveLockfile(deps.directory, Buffer.from(original.content, 'base64').toString('utf8'), Buffer.from(result.lock, 'base64').toString('utf8'));
@@ -106,7 +113,7 @@ export function createWorkspaceService(deps: ServiceDependencies) {
       const config = await loadConfig(deps.directory, deps.target);
       await Promise.all([
         readAuthorizedKey(config, deps.homeDirectory, deps.directory),
-        collectDeployment(config, deps),
+        collectFullDeployment(config, deploymentInputs),
       ]);
       await deps.run({ command: 'rex', args: ['version'] });
       const result = await deps.remote({ operation: RemoteOperation.DOCTOR, config });

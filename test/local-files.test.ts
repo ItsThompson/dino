@@ -222,7 +222,7 @@ describe('local configuration references', () => {
   it('rejects missing sources rather than silently removing their deployed files', async () => {
     const { home, directory, config } = await fixture();
     config.files = [{ source: 'missing', destination: '.zshrc', exclude: [] }];
-    await expect(collectConfigFiles(config, directory, home)).rejects.toThrow();
+    await expect(collectConfigFiles(config, directory, home)).rejects.toThrow(/ENOENT/i);
   });
 
   it('rejects files that exceed the remote per-file limit', async () => {
