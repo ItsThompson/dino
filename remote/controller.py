@@ -13,8 +13,9 @@ from update_lock import update
 from validation import validate
 
 
-def dispatch(request, runner=None):
-    validate(request)
+def dispatch(request, runner=None, *, validated=False):
+    if not validated:
+        validate(request)
     runner = runner or Runner()
     incus = Incus(runner)
     config = request["config"]
@@ -29,17 +30,13 @@ def dispatch(request, runner=None):
             return {"repositories": []}
         return repositories(incus, config["instance"], config["user"])
     if operation == "rebuild-status":
-        from durable_jobs import DurableJobs
-        return DurableJobs().execute(request, dispatch)
+        raise DinoError("rebuild-status must run through DurableJobs")
     if os.geteuid() != 0:
         raise DinoError("Host initialization requires root or sudo -n")
     inherited_lock = getattr(runner, "lock_fd", None)
     with (nullcontext(inherited_lock) if inherited_lock is not None else host_lock()) as lock_fd:
-        runner.lock_fd = lock_fd
-        try:
-            return dispatch_locked(request, runner, incus)
-        finally:
-            runner.lock_fd = inherited_lock
+        locked_runner = runner if inherited_lock is not None or not hasattr(runner, "with_lock") else runner.with_lock(lock_fd)
+        return dispatch_locked(request, locked_runner, Incus(locked_runner))
 
 
 def dispatch_locked(request, runner, incus):

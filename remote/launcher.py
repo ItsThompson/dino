@@ -37,7 +37,7 @@ class ModuleBundle(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         return self.sources[fullname]
 
 
-def launch():
+def launch(*, jobs_factory=None):
     try:
         bundle = json.load(sys.stdin)
     except (ValueError, OSError):
@@ -56,8 +56,9 @@ def launch():
                 from common import DinoError
                 from controller import dispatch
                 from durable_jobs import DurableJobs
+                jobs = (jobs_factory or DurableJobs)()
                 try:
-                    return {"ok": True, "result": DurableJobs().execute(bundle.get("request"), dispatch)}
+                    return {"ok": True, "result": jobs.execute(bundle.get("request"), dispatch)}
                 except DinoError as error:
                     return {"ok": False, "error": str(error)}
         finally:
