@@ -1,8 +1,9 @@
+import copy
 import json
 import subprocess
 from dataclasses import dataclass
 
-from command_capture import capture
+from command_capture import ProgressCaptureFailure, capture
 
 PROJECT = "dino"
 NETWORK = "dino0"
@@ -18,6 +19,14 @@ class DinoError(Exception):
     pass
 
 
+class ForeignResourceError(DinoError):
+    pass
+
+
+class ProgressCaptureError(DinoError):
+    pass
+
+
 class RollbackError(RuntimeError):
     pass
 
@@ -30,8 +39,19 @@ class Result:
 
 class Runner:
     def __init__(self, *, lock_fd=None, progress=None):
-        self.lock_fd = lock_fd
+        self._lock_fd = lock_fd
         self.progress = progress or (lambda stage: None)
+
+    @property
+    def lock_fd(self):
+        return self._lock_fd
+
+    def with_lock(self, lock_fd):
+        if type(self) is Runner:
+            return Runner(lock_fd=lock_fd, progress=self.progress)
+        clone = copy.copy(self)
+        clone._lock_fd = lock_fd
+        return clone
 
     def stage(self, stage):
         self.progress(stage)
@@ -43,8 +63,10 @@ class Runner:
         }
         try:
             result = capture(args, input_text=input_text, environment=environment,
-                             timeout=timeout, lock_fd=self.lock_fd,
+                             timeout=timeout, lock_fd=self._lock_fd,
                              progress=self.progress if guest_progress else (lambda stage: None))
+        except ProgressCaptureFailure as error:
+            raise ProgressCaptureError(str(error)) from error.__cause__
         except (OSError, subprocess.TimeoutExpired):
             raise DinoError("Command could not complete: " + args[0]) from None
         if check and result.returncode:
@@ -102,4 +124,4 @@ class Incus:
 
 def require_owned(resource, label):
     if resource.get("config", {}).get(MARKER) != OWNER:
-        raise DinoError("Refusing foreign " + label)
+        raise ForeignResourceError("Refusing foreign " + label)

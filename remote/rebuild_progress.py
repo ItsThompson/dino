@@ -78,14 +78,23 @@ def valid_snapshot(value):
 
 INTERRUPTED_ERROR = "Rebuild interrupted; inspect host state and retry explicitly."
 IDLE_ERROR = "Cannot confirm rebuild is idle; inspect pending Incus operations in project dino before retry."
+METADATA_LOCK_TIMEOUT = 1.0
+RESULT_RETENTION = 20
 
 
 def failure_message(stage):
     return "Rebuild failed during " + stage + "; inspect host and workspace state before retry."
 
 
+def publish_terminal(store, record, *, retention=RESULT_RETENTION):
+    result_name = "result-" + record["snapshot"]["runId"] + ".json"
+    store.write(result_name, record)
+    store.write("rebuild.json", record)
+    store.prune_results(keep=retention, preserve=result_name)
+
+
 class Reporter:
-    def __init__(self, store, record, interval, progress_fd):
+    def __init__(self, store, record, interval, progress_fd, *, lock_timeout=METADATA_LOCK_TIMEOUT, result_retention=RESULT_RETENTION):
         self.store = store
         self.record = record
         self.started = self.stage_started = time.monotonic()
@@ -93,19 +102,31 @@ class Reporter:
         self.stopped = threading.Event()
         self.interval = interval
         self.progress_fd = progress_fd
+        self.lock_timeout = lock_timeout
+        self.result_retention = result_retention
         self.failure = None
         self.thread = threading.Thread(target=self._heartbeat, daemon=True)
 
     def start(self):
         self.thread.start()
 
-    def _save(self):
+    def _persist(self, *, write_result=False):
         now = time.monotonic()
-        self.record["snapshot"].update(updatedAt=timestamp(), elapsedSeconds=now - self.started, stageElapsedSeconds=now - self.stage_started)
-        self.store.write("rebuild.json", self.record)
+        snapshot = self.record["snapshot"]
+        snapshot.update(updatedAt=timestamp(), elapsedSeconds=now - self.started, stageElapsedSeconds=now - self.stage_started)
+        metadata_fd = self.store.lock("metadata.lock", timeout=self.lock_timeout)
+        if metadata_fd is None:
+            raise OSError("Metadata lock unavailable while persisting rebuild state")
         try:
-            os.write(self.progress_fd, (json.dumps(event(self.record["snapshot"])) + "\n").encode())
-        except (BrokenPipeError, BlockingIOError):
+            if write_result:
+                publish_terminal(self.store, self.record, retention=self.result_retention)
+            else:
+                self.store.write("rebuild.json", self.record)
+        finally:
+            os.close(metadata_fd)
+        try:
+            os.write(self.progress_fd, (json.dumps(event(snapshot)) + "\n").encode())
+        except (BrokenPipeError, BlockingIOError, OSError):
             # Progress must never keep the worker dependent on its SSH follower.
             pass
 
@@ -118,13 +139,15 @@ class Reporter:
             if stage != self.record["snapshot"]["stage"]:
                 self.stage_started = time.monotonic()
                 self.record["snapshot"]["stage"] = stage
-                self._save()
+                self._persist(write_result=False)
 
     def _heartbeat(self):
         while not self.stopped.wait(self.interval):
             with self.mutex:
+                if self.stopped.is_set():
+                    return
                 try:
-                    self._save()
+                    self._persist(write_result=False)
                 except Exception as error:
                     self.failure = error
                     self.stopped.set()
@@ -133,7 +156,7 @@ class Reporter:
         self.stopped.set()
         self.thread.join()
         with self.mutex:
-            if self.failure is not None:
+            if status != "failed" and self.failure is not None:
                 raise OSError("Rebuild progress could not be persisted") from self.failure
             snapshot = self.record["snapshot"]
             if status == "failed":
@@ -142,5 +165,4 @@ class Reporter:
             self.stage_started = time.monotonic()
             if connection is not None:
                 self.record["connection"] = connection
-            self._save()
-            self.store.write("result-" + snapshot["runId"] + ".json", self.record)
+            self._persist(write_result=True)

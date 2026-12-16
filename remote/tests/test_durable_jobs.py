@@ -13,6 +13,8 @@ from fixtures import request
 from common import DinoError
 from durable_jobs import DurableJobs
 from host import host_lock
+from rebuild_progress import timestamp
+from state_directory import StateDirectory
 
 HELPER = Path(__file__).with_name("job_process.py")
 
@@ -25,17 +27,50 @@ class DurableJobsTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.addCleanup(self.finish_processes)
 
+    def hold_gate(self):
+        (self.root / "hold").touch()
+
+    def release_gate(self):
+        try:
+            (self.root / "hold").unlink()
+        except FileNotFoundError:
+            pass
+
+    def _kill_recorded_pid(self, filename):
+        path = self.root / filename
+        if not path.exists():
+            return
+        try:
+            pid = int(path.read_text().strip())
+        except (ValueError, OSError):
+            return
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
     def finish_processes(self):
+        self.release_gate()
         for process in self.processes:
             if process.poll() is None:
-                process.wait(timeout=5)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
             process.communicate()
         deadline = time.monotonic() + 5
         while (self.root / "worker.pid").exists() and time.monotonic() < deadline:
             snapshot = self.invoke("rebuild-status")["result"]["rebuild"]
-            if snapshot["status"] != "running":
+            if snapshot is None or snapshot["status"] != "running":
                 break
             time.sleep(0.02)
+        if (self.root / "child.pid").exists() and not (self.root / "done").exists():
+            self._kill_recorded_pid("child.pid")
+        if (self.root / "worker.pid").exists():
+            snapshot = self.invoke("rebuild-status")["result"]["rebuild"]
+            if snapshot is not None and snapshot["status"] == "running":
+                self._kill_recorded_pid("worker.pid")
 
     def start(self, operation="rebuild", behavior="success", target="vps"):
         process = subprocess.Popen([sys.executable, str(HELPER), str(self.root), operation, behavior, target], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -57,15 +92,23 @@ class DurableJobsTests(unittest.TestCase):
             time.sleep(0.01)
 
     def test_duplicate_returns_running_immediately_and_executes_once(self):
+        self.hold_gate()
         first = self.start()
         self.wait_for("child.pid")
-        started = time.monotonic()
         duplicate = self.invoke()
-        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertFalse((self.root / "done").exists())
         self.assertTrue(duplicate["result"]["rebuilding"])
         self.assertEqual(duplicate["result"]["rebuild"]["status"], "running")
         self.assertEqual(self.invoke("preflight")["result"]["rebuild"]["runId"], duplicate["result"]["rebuild"]["runId"])
         self.assertFalse(self.invoke("reload")["ok"])
+        status = self.invoke("status")
+        self.assertTrue(status["ok"])
+        self.assertIsNone(status["result"]["workspace"])
+        self.assertEqual(status["result"]["rebuild"]["runId"], duplicate["result"]["rebuild"]["runId"])
+        self.assertTrue(self.invoke("doctor")["ok"])
+        self.assertTrue(self.invoke("repos")["ok"])
+        self.assertFalse((self.root / "done").exists())
+        self.release_gate()
         stdout, stderr = first.communicate(timeout=5)
         connection = json.loads(stdout)["result"]
         self.assertEqual(connection["ipv4"], "10.1.2.3")
@@ -85,10 +128,12 @@ class DurableJobsTests(unittest.TestCase):
         self.assertEqual(self.invoke("rebuild-status", target="other")["result"]["rebuild"], None)
 
     def test_disconnect_does_not_abort_worker(self):
+        self.hold_gate()
         follower = self.start()
         self.wait_for("child.pid")
         follower.kill()
         follower.communicate(timeout=2)
+        self.release_gate()
         self.wait_for("done")
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
@@ -99,15 +144,18 @@ class DurableJobsTests(unittest.TestCase):
         self.assertEqual(snapshot["status"], "succeeded")
 
     def test_worker_death_is_interrupted_but_live_subprocess_keeps_host_busy(self):
+        self.hold_gate()
         follower = self.start(behavior="close-lock")
         self.wait_for("child.pid")
         os.kill(int((self.root / "worker.pid").read_text()), signal.SIGKILL)
         snapshot = self.invoke("rebuild-status")["result"]["rebuild"]
         self.assertEqual(snapshot["status"], "interrupted")
+        self.assertFalse((self.root / "done").exists())
         self.assertFalse(self.invoke("reload")["ok"])
         self.assertFalse(self.invoke()["ok"])
         stdout, _ = follower.communicate(timeout=5)
         self.assertFalse(json.loads(stdout)["ok"])
+        self.release_gate()
         self.wait_for("done")
         deadline = time.monotonic() + 3
         while True:
@@ -134,22 +182,30 @@ class DurableJobsTests(unittest.TestCase):
         for path in (self.root / "state").iterdir():
             self.assertNotIn(b"secret-", path.read_bytes())
 
-    def test_legacy_lock_without_metadata_is_busy_without_waiting(self):
+    def test_legacy_lock_without_metadata_blocks_mutations_but_allows_read_only_operations(self):
         state = self.root / "state"
         state.mkdir(mode=0o700)
         with (state / "host.lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            started = time.monotonic()
             self.assertFalse(self.invoke()["ok"])
             self.assertFalse(self.invoke("preflight")["ok"])
-            self.assertLess(time.monotonic() - started, 0.5)
+            self.assertFalse(self.invoke("reload")["ok"])
+            status = self.invoke("status")
+            self.assertTrue(status["ok"])
+            self.assertEqual(status["result"]["workspace"]["name"], "workspace")
+            self.assertIsNone(status["result"]["rebuild"])
+            self.assertEqual(self.invoke("rebuild-status"), {"ok": True, "result": {"rebuild": None}})
+            self.assertTrue(self.invoke("doctor")["ok"])
+            self.assertEqual(self.invoke("repos"), {"ok": True, "result": {"repositories": ["/home/dev/code/app"]}})
         self.assertFalse((self.root / "executions").exists())
 
     def test_slow_original_follower_keeps_its_result_after_next_rebuild(self):
+        self.hold_gate()
         follower = self.start()
         self.wait_for("child.pid")
         os.kill(follower.pid, signal.SIGSTOP)
         try:
+            self.release_gate()
             self.wait_for("done")
             deadline = time.monotonic() + 3
             while self.invoke("rebuild-status")["result"]["rebuild"]["status"] != "succeeded":
@@ -172,6 +228,23 @@ class DurableJobsTests(unittest.TestCase):
             stored = json.loads((self.root / "state" / ("result-" + connection["runId"] + ".json")).read_text())
             self.assertEqual(stored["connection"], {key: connection[key] for key in ("ipv4", "hostKey")})
         self.assertEqual((self.root / "executions").read_text(), "start\nstart\n")
+
+    def test_follow_detects_replaced_result_when_original_result_is_missing(self):
+        state = self.root / "state"
+        store = StateDirectory(state, os.getuid())
+        self.addCleanup(store.close)
+        now = timestamp()
+        store.write("rebuild.json", {"snapshot": {
+            "runId": "b" * 32, "status": "succeeded", "target": "vps", "instance": "workspace",
+            "stage": "complete", "startedAt": now, "updatedAt": now,
+            "elapsedSeconds": 1, "stageElapsedSeconds": 0,
+        }, "connection": {"ipv4": "10.1.2.9", "hostKey": "ssh-ed25519 eHh4"}})
+        read_fd, write_fd = os.pipe()
+        os.close(write_fd)
+        self.addCleanup(os.close, read_fd)
+        jobs = DurableJobs(state, owner_uid=os.getuid(), poll_interval=0.01)
+        with self.assertRaisesRegex(DinoError, "Rebuild result replaced"):
+            jobs._follow(store, "a" * 32, 999999, read_fd)
 
     def test_active_or_unknown_incus_operations_block_before_execution(self):
         for value in [{"running": [{"id": "active"}]}, {"pending": [{}]}, [], {"running": "secret"}]:

@@ -17,7 +17,14 @@ from operations_runner import OperationsRunner
 
 def operation(payload, runner):
     root = Path(sys.argv[1])
-    if payload["operation"] != "rebuild":
+    name = payload["operation"]
+    if name == "status":
+        return {"host": {"memoryTotalBytes": 1}, "workspace": {"name": payload["config"]["instance"], "status": "Running", "ready": True}}
+    if name == "doctor":
+        return {"workspace": {"name": payload["config"]["instance"]}, "checks": []}
+    if name == "repos":
+        return {"repositories": ["/home/dev/code/app"]}
+    if name != "rebuild":
         return {"ready": True}
     (root / "worker.pid").write_text(str(os.getpid()))
     with (root / "executions").open("a") as stream:
@@ -25,9 +32,19 @@ def operation(payload, runner):
     for stage in ("installing-nix", "building-toolbox", "installing-pi-dependencies"):
         runner.stage(stage)
     runner.stage("building-toolbox")
-    script = "import os,time; from pathlib import Path; root=Path(" + repr(str(root)) + "); (root/'child.pid').write_text(str(os.getpid())); time.sleep(0.7); (root/'done').touch(); print('private-output')"
+    script = (
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "root = Path(" + repr(str(root)) + ")\n"
+        "(root / 'child.pid').write_text(str(os.getpid()))\n"
+        "deadline = time.monotonic() + 10\n"
+        "while (root / 'hold').exists() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.01)\n"
+        "(root / 'done').touch()\n"
+        "print('private-output')\n"
+    )
     if sys.argv[3] == "close-lock":
-        script = "import os; os.closerange(3, 1024); " + script
+        script = "import os\nos.closerange(3, 1024)\n" + script
     runner.run([sys.executable, "-c", script], input_text="secret-input")
     if sys.argv[3] == "failure":
         raise DinoError("secret-credential")
